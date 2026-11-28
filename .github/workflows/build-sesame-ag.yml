@@ -405,6 +405,7 @@ jobs:
           fi
 
           echo "</body></html>" >> email-body.html
+          echo "subject=${SUBJECT}" >> "$GITHUB_OUTPUT"
           echo "✅ 邮件内容已生成"
 
       - name: 发送构建结果邮件
