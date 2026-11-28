@@ -343,58 +343,68 @@ jobs:
           HAS_UPDATE: ${{ needs.sync-upstream.outputs.has_update }}
           CHANGE_LOG: ${{ needs.sync-upstream.outputs.change_log }}
         run: |
+          HTML_STYLE="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#1F2328;max-width:640px;margin:0 auto;padding:16px;line-height:1.7;"
+          H3_STYLE="border-bottom:1px solid #D1D9E0;padding-bottom:6px;margin:24px 0 10px;font-size:16px;"
+          UL_STYLE="margin:0;padding-left:20px;"
+
           if [ "$BUILD_RESULT" == "success" ]; then
-            SUBJECT="✅ Sesame-AG 新版本构建发布成功"
+            SUBJECT="🎉 Sesame-AG 新版本构建发布成功"
             {
-              echo "🎉 Sesame-AG 新版本已成功构建并发布！"
-              echo ""
-              echo "🔗 下载地址：${SERVER_URL}/${REPOSITORY}/releases/tag/${TAG_NAME}"
-              echo ""
-              echo "## 📦 构建信息"
-              echo "- 版本号：v${VERSION}"
-              echo "- 构建时间：${BUILD_TIME}"
-              echo "- 触发来源：${EVENT_NAME}"
-              echo ""
-              echo "## 📝 原仓库 dev 分支最新提交"
-              echo "- 提交哈希：${DEV_LATEST_COMMIT}"
-              echo "- 提交说明：${DEV_LATEST_COMMIT_MSG}"
-              echo "- 提交时间：${DEV_LATEST_COMMIT_TIME}"
-            } > email-body.txt
+              echo "<!DOCTYPE html>"
+              echo "<html><body style=\"${HTML_STYLE}\">"
+              echo "<h2 style=\"margin:0 0 12px;\">🎉 Sesame-AG 新版本已成功构建并发布！</h2>"
+              echo "<p style=\"margin:0 0 8px;\">🔗 <a href=\"${SERVER_URL}/${REPOSITORY}/releases/tag/${TAG_NAME}\" style=\"color:#0969DA;\">点击前往 Release 页面下载 APK</a></p>"
+              echo "<h3 style=\"${H3_STYLE}\">📦 构建信息</h3>"
+              echo "<ul style=\"${UL_STYLE}\">"
+              echo "<li><strong>版本号：</strong><code>v${VERSION}</code></li>"
+              echo "<li><strong>构建时间：</strong>${BUILD_TIME}</li>"
+              echo "<li><strong>触发来源：</strong>${EVENT_NAME}</li>"
+              echo "</ul>"
+              echo "<h3 style=\"${H3_STYLE}\">📝 原仓库 dev 分支最新提交</h3>"
+              echo "<ul style=\"${UL_STYLE}\">"
+              echo "<li><strong>提交哈希：</strong><code>${DEV_LATEST_COMMIT}</code></li>"
+              echo "<li><strong>提交说明：</strong>${DEV_LATEST_COMMIT_MSG}</li>"
+              echo "<li><strong>提交时间：</strong>${DEV_LATEST_COMMIT_TIME}</li>"
+              echo "</ul>"
+            } > email-body.html
           else
             SUBJECT="❌ Sesame-AG 构建失败"
             {
-              echo "❌ Sesame-AG 构建流程出现失败，请查看详情排查。"
-              echo ""
-              echo "🔗 错误日志：${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
-              echo ""
-              echo "🚨 常见失败原因"
-              echo "1. 配置文件语法错误"
-              echo "2. 依赖下载失败（网络问题）"
-              echo "3. 签名密钥配置错误"
-              echo "4. 原仓库代码变更导致编译失败"
-              echo ""
-              echo "🔧 排查建议"
-              echo "点击上方链接进入构建详情，查看红色报错步骤的具体日志"
-              echo "若为网络问题，点击右上角「Re-run jobs」重新执行即可"
-            } > email-body.txt
+              echo "<!DOCTYPE html>"
+              echo "<html><body style=\"${HTML_STYLE}\">"
+              echo "<h2 style=\"margin:0 0 12px;\">❌ Sesame-AG 构建流程出现失败，请查看详情排查</h2>"
+              echo "<p style=\"margin:0 0 8px;\">🔗 <a href=\"${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}\" style=\"color:#0969DA;\">点击查看本次构建日志</a></p>"
+              echo "<h3 style=\"${H3_STYLE}\">🚨 常见失败原因</h3>"
+              echo "<ol style=\"${UL_STYLE}\">"
+              echo "<li>配置文件语法错误</li>"
+              echo "<li>依赖下载失败（网络问题）</li>"
+              echo "<li>签名密钥配置错误</li>"
+              echo "<li>原仓库代码变更导致编译失败</li>"
+              echo "</ol>"
+              echo "<h3 style=\"${H3_STYLE}\">🔧 排查建议</h3>"
+              echo "<p style=\"margin:0;\">点击上方链接进入构建详情，查看红色报错步骤的具体日志；<br>若为网络/临时环境问题，点击右上角「Re-run jobs」重新执行即可。</p>"
+            } > email-body.html
           fi
 
           if [ "$HAS_UPDATE" == "true" ]; then
-            echo "" >> email-body.txt
-            echo "📥 本次同步更新（全部提交）" >> email-body.txt
+            echo "<h3 style=\"${H3_STYLE}\">📥 本次同步更新（全部提交）</h3>" >> email-body.html
+            echo "<ul style=\"${UL_STYLE}\">" >> email-body.html
             echo "$CHANGE_LOG" | while read -r line; do
-              echo "- $line" >> email-body.txt
+              echo "<li>$line</li>" >> email-body.html
             done
+            echo "</ul>" >> email-body.html
           fi
 
           if [ "$BUILD_RESULT" == "success" ]; then
-            echo "" >> email-body.txt
-            echo "📱 下载说明" >> email-body.txt
-            echo "- arm64-v8a：仅提供 64 位 ARM 架构版本，适用于绝大多数新款安卓手机" >> email-body.txt
-            echo "本版本仅发布 arm64-v8a APK。安装完成后，请在 LSPosed 框架中激活模块并重启设备生效。" >> email-body.txt
+            echo "<h3 style=\"${H3_STYLE}\">📱 下载说明</h3>" >> email-body.html
+            echo "<table style=\"border-collapse:collapse;width:100%;margin:0 0 12px;\" border=\"1\" cellpadding=\"8\" cellspacing=\"0\">" >> email-body.html
+            echo "<tr style=\"background:#F6F8FA;\"><th align=\"center\">架构版本</th><th align=\"center\">适用设备</th></tr>" >> email-body.html
+            echo "<tr><td align=\"center\"><code>arm64-v8a</code></td><td>✅ 仅提供 64 位 ARM 架构版本，适用于绝大多数新款安卓手机</td></tr>" >> email-body.html
+            echo "</table>" >> email-body.html
+            echo "<p style=\"margin:0;\">📦 本版本仅发布 arm64-v8a APK。安装完成后，请在 <strong>LSPosed 框架</strong>中激活模块并重启设备生效。</p>" >> email-body.html
           fi
 
-          echo "subject=${SUBJECT}" >> "$GITHUB_OUTPUT"
+          echo "</body></html>" >> email-body.html
           echo "✅ 邮件内容已生成"
 
       - name: 发送构建结果邮件
@@ -410,6 +420,7 @@ jobs:
           from: GitHub Actions 自动构建
           subject: ${{ steps.gen_email.outputs.subject }}
           body: file://email-body.txt
+          html_body: file://email-body.html
 
       - name: 邮件发送失败提示（不影响构建结论）
         if: steps.send_email.outcome == 'failure'
