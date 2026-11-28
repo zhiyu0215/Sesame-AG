@@ -420,7 +420,6 @@ jobs:
           to: ${{ secrets.MAIL_TO }}
           from: GitHub Actions 自动构建
           subject: ${{ steps.gen_email.outputs.subject }}
-          body: file://email-body.txt
           html_body: file://email-body.html
 
       - name: 邮件发送失败提示（不影响构建结论）
