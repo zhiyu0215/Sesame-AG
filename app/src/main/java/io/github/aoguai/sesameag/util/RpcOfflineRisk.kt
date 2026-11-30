@@ -88,6 +88,8 @@ object RpcOfflineRisk {
         if (!isOfflineRisk(code, message)) {
             return false
         }
+        // 风控日志：无论是否已处于离线态都按「模块+功能」记录一次，便于定位触发源。
+        RiskControlMonitor.reportRisk(source, code, message)
         if (!ApplicationHookConstants.isOffline()) {
             val detail = buildDetail(source, code, message)
             // 风控/验证(含滑块)命中时显式落错误日志，保留触发响应的原始线索，

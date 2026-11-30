@@ -18,6 +18,7 @@ object Toast {
      * @param message 要显示的消息
      */
     @JvmOverloads
+    @JvmStatic
     fun show(message: String?, force: Boolean = false) {
         val context = ApplicationHook.appContext
         if (context == null) {

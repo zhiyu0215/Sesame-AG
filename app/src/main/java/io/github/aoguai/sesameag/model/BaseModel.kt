@@ -58,6 +58,9 @@ class BaseModel : Model() {
         modelFields.addField(logTotalSizeCapMb) // 日志归档总容量上限
         modelFields.addField(sendHookData) // 启用Hook数据转发
         modelFields.addField(sendHookDataUrl) // Hook数据转发地址
+        modelFields.addField(autoSlideCaptchaEnabled) // 自动验证(滑动和拼图)
+        modelFields.addField(captchaVerifyDelayMin) // 自动验证延迟最小值(毫秒)
+        modelFields.addField(captchaVerifyDelayMax) // 自动验证延迟最大值(毫秒)
 
         modelFields.addField(batteryPerm) // 是否检查模块电池优化豁免
         modelFields.addField(recordLog) // 是否记录record日志
@@ -92,8 +95,23 @@ class BaseModel : Model() {
         /**
          * 是否保持唤醒状态
          */
+        /**
+         * 自动验证(滑动和拼图)
+         */
+        val autoSlideCaptchaEnabled: BooleanModelField =
+            BooleanModelField("autoSlideCaptchaEnabled", "自动验证(滑动和拼图)", true)
+
+        /**
+         * 自动验证延迟：识别到需要验证后，在 [最小值, 最大值] 区间内随机等待，0~10000。
+         */
+        val captchaVerifyDelayMin: IntegerModelField =
+            IntegerModelField("captchaVerifyDelayMin", "验证延迟最小值(毫秒)", 1000, 0, 10000)
+
+        val captchaVerifyDelayMax: IntegerModelField =
+            IntegerModelField("captchaVerifyDelayMax", "验证延迟最大值(毫秒)", 7000, 0, 10000)
+
         val stayAwake: BooleanModelField =
-            BooleanModelField("stayAwake", "保持唤醒", false).withDesc(
+            BooleanModelField("stayAwake", "保持唤醒", true).withDesc(
                 "任务执行时保持 CPU 唤醒，不保持屏幕常亮。",
             )
 

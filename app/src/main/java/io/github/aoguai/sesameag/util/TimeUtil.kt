@@ -392,5 +392,10 @@ object TimeUtil {
         TaskExecutionReport.current()?.recordActivity(millis)
         java.util.concurrent.locks.LockSupport.parkNanos(millis * NANOS_PER_MILLISECOND)
     }
+
+    @JvmStatic
+    fun sleep(millis: Long) {
+        sleepCompat(millis)
+    }
 }
 

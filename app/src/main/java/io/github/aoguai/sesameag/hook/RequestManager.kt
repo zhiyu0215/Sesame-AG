@@ -10,6 +10,7 @@ import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.util.CoroutineUtils
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.NetworkUtils
+import io.github.aoguai.sesameag.util.RiskControlMonitor
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -148,6 +149,14 @@ object RequestManager {
             return RpcRequestOutcome.Failure("返回数据为空")
         } else {
             val response = runCatching { JSONObject(result) }.getOrNull()
+            if (response != null) {
+                // 风控日志：所有经 RequestManager 的 RPC 命中风控/验证时留痕，并带上具体方法与调用位置。
+                val riskCode = RpcOfflineRisk.extractCode(response)
+                val riskMessage = RpcOfflineRisk.extractMessage(response)
+                if (RpcOfflineRisk.isOfflineRisk(riskCode, riskMessage)) {
+                    RiskControlMonitor.reportRisk(methodLog, riskCode, riskMessage)
+                }
+            }
             if (response != null && (RpcDailyCircuit.isStopResponse(response) || RpcOfflineRisk.isHardBlocked(response))) {
                 if (RpcDailyCircuit.isStopResponse(response)) rpcBlockedCount.incrementAndGet()
                 return RpcRequestOutcome.Stopped(result)
