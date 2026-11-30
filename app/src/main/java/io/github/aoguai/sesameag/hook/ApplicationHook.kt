@@ -73,6 +73,7 @@ import io.github.aoguai.sesameag.util.JsonUtil
 import io.github.aoguai.sesameag.util.LocaleSettingsApplier
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.FeatureFlagStore
+import io.github.aoguai.sesameag.util.FeatureFlagStore
 import io.github.aoguai.sesameag.util.Log.error
 import io.github.aoguai.sesameag.util.Log.printStackTrace
 import io.github.aoguai.sesameag.util.Log.record
@@ -301,6 +302,7 @@ class ApplicationHook {
                         AuthCodeHelper.init(classLoader!!)
 
                         initVersionInfo(packageName)
+                        scheduleFeatureHooks()
                         scheduleFeatureHooks()
                         // Service 可能已在身份确认期间创建，补接被延后的初始化。
                         if (service != null && (!init || pendingInit)) {
@@ -691,6 +693,94 @@ class ApplicationHook {
         return alipayVersion.compareTo(AlipayVersion(LEGACY_SLIDER_MAX_VERSION)) <= 0
     }
 
+    // --- 验证码/滑块 Hook 安装 ---
+    private fun scheduleFeatureHooks() {
+        if (!featureHooksScheduled.compareAndSet(false, true)) {
+            return
+        }
+        execute(Runnable {
+            try {
+                installFeatureHooks()
+            } finally {
+                featureHooksScheduled.set(false)
+            }
+        })
+    }
+
+    private fun installFeatureHooks() {
+        try {
+            if (isLegacySliderVersion()) {
+                if (FeatureFlagStore.isSlideCaptchaEnabled()) {
+                    initSimplePageManager()
+                }
+            } else {
+                PuzzleCaptchaHook.install(classLoader)
+                registerPageCaptchaHandler()
+            }
+        } catch (t: Throwable) {
+            Log.printStackTrace("$TAG#installFeatureHooks", t)
+        }
+    }
+
+    private fun registerPageCaptchaHandler() {
+        try {
+            val legacy = Captcha1Handler()
+            SimplePageManager.addHandler(
+                "com.alipay.mobile.nebulax.xriver.activity.XRiverActivity",
+                SimplePageManager.ActivityFocusHandler { activity, root ->
+                    if (!FeatureFlagStore.isSlideCaptchaEnabled()) {
+                        return@ActivityFocusHandler false
+                    }
+                    if (PuzzleCaptchaSolver.isHandling()) {
+                        Log.i(TAG, "XRiver 拼图自动验证进行中，暂缓本地滑动")
+                        return@ActivityFocusHandler true
+                    }
+                    legacy.handleActivity(activity, root)
+                }
+            )
+        } catch (t: Throwable) {
+            Log.printStackTrace("$TAG#registerPageCaptchaHandler", t)
+        }
+    }
+
+    private fun initSimplePageManager() {
+        if (legacySliderInstalled) {
+            return
+        }
+        if (shouldEnableSimplePageManager()) {
+            SimplePageManager.enableWindowMonitoring(classLoader)
+            SimplePageManager.addHandler(
+                "com.alipay.mobile.nebulax.xriver.activity.XRiverActivity",
+                Captcha1Handler()
+            )
+            SimplePageManager.addHandler(
+                "com.eg.android.AlipayGphone.AlipayLogin",
+                Captcha2Handler()
+            )
+            legacySliderInstalled = true
+        }
+    }
+
+    private fun shouldEnableSimplePageManager(): Boolean {
+        if (alipayVersion.toString().isEmpty()) {
+            return false
+        }
+        if (!isLegacySliderVersion()) {
+            Log.record(
+                "目标应用版本[$alipayVersion]高于[$LEGACY_SLIDER_MAX_VERSION]，改用拼图/RDS Hook 实现"
+            )
+            return false
+        }
+        return true
+    }
+
+    private fun isLegacySliderVersion(): Boolean {
+        if (alipayVersion.toString().isEmpty()) {
+            return false
+        }
+        return alipayVersion.compareTo(AlipayVersion(LEGACY_SLIDER_MAX_VERSION)) <= 0
+    }
+
     // --- 广播接收器 ---
     internal class AlipayBroadcastReceiver : BroadcastReceiver() {
         override fun onReceive(
@@ -711,6 +801,10 @@ class ApplicationHook {
         )
 
         const val TAG: String = "ApplicationHook" // 简化TAG
+
+        const val LEGACY_SLIDER_MAX_VERSION: String = "10.6.58.99999"
+        private val featureHooksScheduled = AtomicBoolean(false)
+        private var legacySliderInstalled = false
 
         const val LEGACY_SLIDER_MAX_VERSION: String = "10.6.58.99999"
         private val featureHooksScheduled = AtomicBoolean(false)
@@ -2074,6 +2168,18 @@ class ApplicationHook {
         private var remotePreferences: SharedPreferences? = null
 
         internal fun requireXposedInterface(): XposedInterface = frameworkInterface ?: throw IllegalStateException("XposedInterface 未初始化")
+
+        @JvmStatic
+        fun getXposedInterface(): XposedInterface = requireXposedInterface()
+
+        @JvmStatic
+        fun getContext(): Context? = appContext
+
+        @JvmStatic
+        fun getProcessName(): String? = finalProcessName
+
+        @JvmStatic
+        fun getClassLoader(): ClassLoader? = classLoader
 
         @JvmStatic
         fun getXposedInterface(): XposedInterface = requireXposedInterface()

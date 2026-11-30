@@ -261,6 +261,40 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         Status.setFlagToday(FOREST_RESTRICT_FLAG)
     }
 
+    /** 蚂蚁森林账号受限提示文案（"您暂时无法使用蚂蚁森林，请X天后再试…"）。 */
+    private val FOREST_RESTRICT_NOTICE = "暂时无法使用蚂蚁森林"
+
+    /** 当日出现账号受限的标识，出现后当天不再尝试好友浇水和收取好友/PK能量。 */
+    private val FOREST_RESTRICT_FLAG = "AntForest::restricted"
+
+    /** 账号受限原文的缓存键，跳过日志里带上服务端原文（含具体天数）。 */
+    private val FOREST_RESTRICT_TIP_KEY = "ForestRestrictTip"
+
+    /** 未记录到服务端原文时使用的提示文案。 */
+    private val FOREST_RESTRICT_DEFAULT_TIP =
+        "您暂时无法使用蚂蚁森林，请4天后再试，同时遵守《蚂蚁森林用户使用须知》"
+
+    /** 账号受限提示原文，用于在跳过日志中告诉用户原因和天数。 */
+    private fun forestRestrictTip(): String {
+        val tip = RuntimeInfo.getInstance().getString(FOREST_RESTRICT_TIP_KEY)
+        return if (tip.isEmpty()) FOREST_RESTRICT_DEFAULT_TIP else tip
+    }
+
+    /** 当天是否已出现账号受限。 */
+    private fun isForestRestricted(): Boolean = Status.hasFlagToday(FOREST_RESTRICT_FLAG)
+
+    /**
+     * 从浇水/收取能量的返回文案中识别账号限制，并打上当天标识；
+     * 当天只提示一次。
+     */
+    private fun checkForestRestrict(resultDesc: String?) {
+        if (resultDesc.isNullOrBlank() || !resultDesc.contains(FOREST_RESTRICT_NOTICE)) return
+        if (isForestRestricted()) return
+        Log.record("蚂蚁森林🚫$resultDesc，今日不再进行好友浇水和收取好友/PK能量（组队/真爱合种除外）")
+        RuntimeInfo.getInstance().put(FOREST_RESTRICT_TIP_KEY, resultDesc)
+        Status.setFlagToday(FOREST_RESTRICT_FLAG)
+    }
+
     private val rebornScanLimitReached = AtomicBoolean(false)
     private var tryCountInt: Int? = null
     private var retryIntervalInt: Int? = null

@@ -185,6 +185,17 @@ object Log {
         risk(formatTaggedMessage(tag, msg))
     }
 
+    /** 风控日志：独立通道，不与业务日志掺杂 */
+    @JvmStatic
+    fun risk(msg: String) {
+        write(LogChannel.RISK_CONTROL, Severity.INFO, msg)
+    }
+
+    @JvmStatic
+    fun risk(tag: String, msg: String) {
+        risk(formatTaggedMessage(tag, msg))
+    }
+
     @JvmStatic
     fun system(msg: String) {
         write(LogChannel.SYSTEM, Severity.INFO, msg)
@@ -207,6 +218,7 @@ object Log {
 
     @JvmStatic
     @JvmOverloads
+    @JvmOverloads
     fun record(msg: String, type: Int = 1) {
         val taggedMessage = extractTaggedModuleMessage(msg)
         if (taggedMessage != null) {
@@ -221,6 +233,7 @@ object Log {
     }
 
     @JvmStatic
+    @JvmOverloads
     @JvmOverloads
     fun record(tag: String, msg: String, type: Int = 1) {
         record(formatTaggedMessage(tag, msg), type)
@@ -386,6 +399,7 @@ object Log {
     }
 
     @JvmStatic
+    @JvmOverloads
     @JvmOverloads
     fun e(tag: String, msg: String, th: Throwable? = null) {
         val finalMsg = if (th == null) {

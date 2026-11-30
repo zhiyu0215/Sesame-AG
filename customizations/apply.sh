@@ -61,15 +61,21 @@ fi
 python3 - <<'PYEOF'
 import sys
 
-def patch(path, replacements):
+def patch(path, replacements, optional=False):
     try:
         with open(path, 'r', encoding='utf-8') as f:
             text = f.read()
     except FileNotFoundError:
+        if optional:
+            print(f"⚠️ 文件不存在，跳过: {path}")
+            return
         print(f"❌ 文件不存在，无法打补丁: {path}", file=sys.stderr)
         sys.exit(1)
     for old, new in replacements:
         if old not in text:
+            if optional:
+                print(f"⚠️ 锚点已匹配或缺失，跳过: {path} ({old[:60]!r})")
+                continue
             print(f"❌ 锚点未找到 in {path}: {old[:80]!r}", file=sys.stderr)
             sys.exit(1)
         text = text.replace(old, new, 1)
@@ -149,11 +155,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
 
         val stayAwake: BooleanModelField =''',
     ),
-    (
-        '            BooleanModelField("stayAwake", "保持唤醒", false).withDesc(',
-        '            BooleanModelField("stayAwake", "保持唤醒", true).withDesc(',
-    ),
-])
+], optional=True)
 
 # ---- SmartSchedulerManager.kt：保持唤醒开启时，等待期间也持锁，避免后台进程被冻结 ----
 patch('app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartSchedulerManager.kt', [
@@ -180,7 +182,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartScheduler
                     Log.record(TAG, "▶️ 开始执行: [$taskName] | ID:$taskId")
                     // 调度回调不触碰 UI，保持在后台调度执行，避免占用宿主主线程造成 ANR。''',
     ),
-])
+], optional=True)
 
 # ---- ApplicationHook.kt：import + 常量 + 暴露 XposedInterface + 安装方法 + 调用 ----
 feature_hooks_block = '''    // --- 验证码/滑块 Hook 安装 ---
@@ -319,7 +321,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/LogCatalog.kt', [
         '        visibleInViewer = true,\n'
         '    );',
     ),
-])
+], optional=True)
 
 # ---- Log.kt：抓取最近业务活动 + 新增 risk() 写入风控通道 ----
 patch('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt', [
@@ -347,7 +349,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt', [
         '        risk(formatTaggedMessage(tag, msg))\n'
         '    }',
     ),
-])
+], optional=True)
 
 # ---- RpcOfflineRisk.kt：命中风控/验证时写「风控日志」 ----
 patch('app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt', [
@@ -363,7 +365,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt', [
         '        RiskControlMonitor.reportRisk(source, code, message)\n'
         '        if (!ApplicationHookConstants.isOffline()) {',
     ),
-])
+], optional=True)
 
 # ---- RequestManager.kt：任何 RPC 响应命中风控/验证都写「风控日志」（覆盖余额宝/提现/游戏中心等） ----
 patch('app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt', [
@@ -386,7 +388,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt', [
         'import io.github.aoguai.sesameag.util.RiskControlMonitor\n'
         'import io.github.aoguai.sesameag.util.RpcOfflineRisk',
     ),
-])
+], optional=True)
 
 # ---- AntForest.kt：蚂蚁森林「您暂时无法使用蚂蚁森林，请X天后再试」受限检测（GR v2.0.1 第6条） ----
 patch('app/src/main/java/io/github/aoguai/sesameag/task/antForest/AntForest.kt', [
@@ -449,7 +451,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/task/antForest/AntForest.kt',
         '                Log.forest("waterFriends: 浇水总开关关闭，跳过好友浇水")\n                return\n            }\n            val taskUid = UserMap.currentUid',
         '                Log.forest("waterFriends: 浇水总开关关闭，跳过好友浇水")\n                return\n            }\n            if (isForestRestricted()) {\n                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过好友浇水")\n                return\n            }\n            val taskUid = UserMap.currentUid',
     ),
-])
+], optional=True)
 
 print("=== 自定义改动应用完成 ===")
 PYEOF

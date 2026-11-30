@@ -19,6 +19,7 @@ object Toast {
      */
     @JvmOverloads
     @JvmStatic
+    @JvmStatic
     fun show(message: String?, force: Boolean = false) {
         val context = ApplicationHook.appContext
         if (context == null) {

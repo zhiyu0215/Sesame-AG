@@ -397,5 +397,10 @@ object TimeUtil {
     fun sleep(millis: Long) {
         sleepCompat(millis)
     }
+
+    @JvmStatic
+    fun sleep(millis: Long) {
+        sleepCompat(millis)
+    }
 }
 
