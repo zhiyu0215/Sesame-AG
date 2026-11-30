@@ -19,12 +19,19 @@ object FeatureFlagStore {
 
     /**
      * 识别到需要验证后、真正执行滑动前的等待毫秒数。
-     * 范围 0~5000，用于放慢验证速度、降低风控概率。
+     * 每次调用在 [最小值, 最大值] 区间内随机取一个值（0~10000），用于放慢并打乱验证节奏、降低风控概率。
      */
     @JvmStatic
     fun getCaptchaVerifyDelay(): Int {
         return try {
-            (BaseModel.captchaVerifyDelay.value ?: 0).coerceIn(0, 5000)
+            var min = (BaseModel.captchaVerifyDelayMin.value ?: 1000).coerceIn(0, 10000)
+            var max = (BaseModel.captchaVerifyDelayMax.value ?: 7000).coerceIn(0, 10000)
+            if (min > max) {
+                val t = min
+                min = max
+                max = t
+            }
+            RandomUtil.nextInt(min, max + 1)
         } catch (t: Throwable) {
             0
         }

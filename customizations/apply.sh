@@ -36,6 +36,17 @@ else
     exit 1
 fi
 
+# 改动2.5: 复制无纸阅读整文件覆盖（每章间隔可配 + 单次运行读满上限 + 达限标记跳过）
+FOREST_READ_SRC="customizations/forestread/ForestRead.kt"
+FOREST_READ_DST="app/src/main/java/io/github/aoguai/sesameag/task/antForest/ForestRead.kt"
+if [ -f "$FOREST_READ_SRC" ]; then
+    cp "$FOREST_READ_SRC" "$FOREST_READ_DST"
+    echo "✅ 已复制 ForestRead.kt -> $FOREST_READ_DST"
+else
+    echo "❌ 未找到 $FOREST_READ_SRC，终止"
+    exit 1
+fi
+
 # 改动3~7: 对 5 个「修改型」文件做精确锚点补丁（锚点缺失会显式失败，绝不静默跳过）
 python3 - <<'PYEOF'
 import sys
@@ -107,7 +118,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/TimeUtil.kt', [
 patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
     (
         '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址',
-        '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址\n        modelFields.addField(autoSlideCaptchaEnabled) // 自动验证(滑动和拼图)\n        modelFields.addField(captchaVerifyDelay) // 自动验证延迟(毫秒)',
+        '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址\n        modelFields.addField(autoSlideCaptchaEnabled) // 自动验证(滑动和拼图)\n        modelFields.addField(captchaVerifyDelayMin) // 自动验证延迟最小值(毫秒)\n        modelFields.addField(captchaVerifyDelayMax) // 自动验证延迟最大值(毫秒)\n        modelFields.addField(forestReadInterval) // 无纸阅读每章间隔(秒)',
     ),
     (
         '        val stayAwake: BooleanModelField =',
@@ -118,10 +129,19 @@ patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
             BooleanModelField("autoSlideCaptchaEnabled", "自动验证(滑动和拼图)", true)
 
         /**
-         * 自动验证延迟：识别到需要验证后，等待该毫秒数再执行滑动，0~5000。
+         * 自动验证延迟：识别到需要验证后，在 [最小值, 最大值] 区间内随机等待，0~10000。
          */
-        val captchaVerifyDelay: IntegerModelField =
-            IntegerModelField("captchaVerifyDelay", "验证延迟(毫秒)", 800, 0, 5000)
+        val captchaVerifyDelayMin: IntegerModelField =
+            IntegerModelField("captchaVerifyDelayMin", "验证延迟最小值(毫秒)", 1000, 0, 10000)
+
+        val captchaVerifyDelayMax: IntegerModelField =
+            IntegerModelField("captchaVerifyDelayMax", "验证延迟最大值(毫秒)", 7000, 0, 10000)
+
+        /**
+         * 无纸阅读：每章阅读间隔，5~20 秒。
+         */
+        val forestReadInterval: IntegerModelField =
+            IntegerModelField("forestReadInterval", "无纸阅读每章间隔(秒)", 10, 5, 20)
 
         val stayAwake: BooleanModelField =''',
     ),
