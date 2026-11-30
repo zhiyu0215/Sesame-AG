@@ -12,4 +12,226 @@ else
     echo "⚠️ 未找到 $SLOT_FILE，跳过"
 fi
 
-echo "=== 自定义改动应用完成 ==="
+# 改动2: 复制验证码迁移模块（GR「自动验证(滑动和拼图)」迁移到 dev 的新增文件）
+CAPTCHA_HOOK_SRC="customizations/captcha/hook"
+CAPTCHA_UTIL_SRC="customizations/captcha/util"
+HOOK_DST="app/src/main/java/io/github/aoguai/sesameag/hook"
+UTIL_DST="app/src/main/java/io/github/aoguai/sesameag/util"
+
+if [ -d "$CAPTCHA_HOOK_SRC" ]; then
+    for f in "$CAPTCHA_HOOK_SRC"/*.java; do
+        cp "$f" "$HOOK_DST/"
+        echo "✅ 已复制 $(basename "$f") -> $HOOK_DST/"
+    done
+else
+    echo "❌ 未找到 $CAPTCHA_HOOK_SRC，终止"
+    exit 1
+fi
+
+if [ -f "$CAPTCHA_UTIL_SRC/FeatureFlagStore.kt" ]; then
+    cp "$CAPTCHA_UTIL_SRC/FeatureFlagStore.kt" "$UTIL_DST/"
+    echo "✅ 已复制 FeatureFlagStore.kt -> $UTIL_DST/"
+else
+    echo "❌ 未找到 $CAPTCHA_UTIL_SRC/FeatureFlagStore.kt，终止"
+    exit 1
+fi
+
+# 改动3~7: 对 5 个「修改型」文件做精确锚点补丁（锚点缺失会显式失败，绝不静默跳过）
+python3 - <<'PYEOF'
+import sys
+
+def patch(path, replacements):
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            text = f.read()
+    except FileNotFoundError:
+        print(f"❌ 文件不存在，无法打补丁: {path}", file=sys.stderr)
+        sys.exit(1)
+    for old, new in replacements:
+        if old not in text:
+            print(f"❌ 锚点未找到 in {path}: {old[:80]!r}", file=sys.stderr)
+            sys.exit(1)
+        text = text.replace(old, new, 1)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+    print(f"✅ 已应用补丁: {path}")
+
+# ---- Log.kt：给 e / record 加 @JvmOverloads，让 Java 少参调用可编译 ----
+patch('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt', [
+    (
+        '    fun e(tag: String, msg: String, th: Throwable? = null) {',
+        '    @JvmOverloads\n    fun e(tag: String, msg: String, th: Throwable? = null) {',
+    ),
+    (
+        '    fun record(msg: String, type: Int = 1) {',
+        '    @JvmOverloads\n    fun record(msg: String, type: Int = 1) {',
+    ),
+    (
+        '    fun record(tag: String, msg: String, type: Int = 1) {',
+        '    @JvmOverloads\n    fun record(tag: String, msg: String, type: Int = 1) {',
+    ),
+])
+
+# ---- Toast.kt：给 show 加 @JvmStatic ----
+patch('app/src/main/java/io/github/aoguai/sesameag/hook/Toast.kt', [
+    (
+        '    fun show(message: String?, force: Boolean = false) {',
+        '    @JvmStatic\n    fun show(message: String?, force: Boolean = false) {',
+    ),
+])
+
+# ---- TimeUtil.kt：新增 sleep（委托现有 sleepCompat） ----
+patch('app/src/main/java/io/github/aoguai/sesameag/util/TimeUtil.kt', [
+    (
+        '''    @JvmStatic
+    fun sleepCompat(millis: Long) {
+        if (millis <= 0) return
+        TaskExecutionReport.current()?.recordActivity(millis)
+        java.util.concurrent.locks.LockSupport.parkNanos(millis * NANOS_PER_MILLISECOND)
+    }''',
+        '''    @JvmStatic
+    fun sleepCompat(millis: Long) {
+        if (millis <= 0) return
+        TaskExecutionReport.current()?.recordActivity(millis)
+        java.util.concurrent.locks.LockSupport.parkNanos(millis * NANOS_PER_MILLISECOND)
+    }
+
+    @JvmStatic
+    fun sleep(millis: Long) {
+        sleepCompat(millis)
+    }''',
+    ),
+])
+
+# ---- BaseModel.kt：新增 autoSlideCaptchaEnabled 字段并注册 ----
+patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
+    (
+        '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址',
+        '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址\n        modelFields.addField(autoSlideCaptchaEnabled) // 自动验证(滑动和拼图)',
+    ),
+    (
+        '        val stayAwake: BooleanModelField =',
+        '''        /**
+         * 自动验证(滑动和拼图)
+         */
+        val autoSlideCaptchaEnabled: BooleanModelField =
+            BooleanModelField("autoSlideCaptchaEnabled", "自动验证(滑动和拼图)", true)
+
+        val stayAwake: BooleanModelField =''',
+    ),
+])
+
+# ---- ApplicationHook.kt：import + 常量 + 暴露 XposedInterface + 安装方法 + 调用 ----
+feature_hooks_block = '''    // --- 验证码/滑块 Hook 安装 ---
+    private fun scheduleFeatureHooks() {
+        if (!featureHooksScheduled.compareAndSet(false, true)) {
+            return
+        }
+        execute(Runnable {
+            try {
+                installFeatureHooks()
+            } finally {
+                featureHooksScheduled.set(false)
+            }
+        })
+    }
+
+    private fun installFeatureHooks() {
+        try {
+            if (isLegacySliderVersion()) {
+                if (FeatureFlagStore.isSlideCaptchaEnabled()) {
+                    initSimplePageManager()
+                }
+            } else {
+                PuzzleCaptchaHook.install(classLoader)
+                registerPageCaptchaHandler()
+            }
+        } catch (t: Throwable) {
+            Log.printStackTrace("$TAG#installFeatureHooks", t)
+        }
+    }
+
+    private fun registerPageCaptchaHandler() {
+        try {
+            val legacy = Captcha1Handler()
+            SimplePageManager.addHandler(
+                "com.alipay.mobile.nebulax.xriver.activity.XRiverActivity",
+                SimplePageManager.ActivityFocusHandler { activity, root ->
+                    if (!FeatureFlagStore.isSlideCaptchaEnabled()) {
+                        return@ActivityFocusHandler false
+                    }
+                    if (PuzzleCaptchaSolver.isHandling()) {
+                        Log.i(TAG, "XRiver 拼图自动验证进行中，暂缓本地滑动")
+                        return@ActivityFocusHandler true
+                    }
+                    legacy.handleActivity(activity, root)
+                }
+            )
+        } catch (t: Throwable) {
+            Log.printStackTrace("$TAG#registerPageCaptchaHandler", t)
+        }
+    }
+
+    private fun initSimplePageManager() {
+        if (legacySliderInstalled) {
+            return
+        }
+        if (shouldEnableSimplePageManager()) {
+            SimplePageManager.enableWindowMonitoring(classLoader)
+            SimplePageManager.addHandler(
+                "com.alipay.mobile.nebulax.xriver.activity.XRiverActivity",
+                Captcha1Handler()
+            )
+            SimplePageManager.addHandler(
+                "com.eg.android.AlipayGphone.AlipayLogin",
+                Captcha2Handler()
+            )
+            legacySliderInstalled = true
+        }
+    }
+
+    private fun shouldEnableSimplePageManager(): Boolean {
+        if (alipayVersion.toString().isEmpty()) {
+            return false
+        }
+        if (!isLegacySliderVersion()) {
+            Log.record(
+                "目标应用版本[$alipayVersion]高于[$LEGACY_SLIDER_MAX_VERSION]，改用拼图/RDS Hook 实现"
+            )
+            return false
+        }
+        return true
+    }
+
+    private fun isLegacySliderVersion(): Boolean {
+        if (alipayVersion.toString().isEmpty()) {
+            return false
+        }
+        return alipayVersion.compareTo(AlipayVersion(LEGACY_SLIDER_MAX_VERSION)) <= 0
+    }'''
+
+patch('app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt', [
+    (
+        'import io.github.aoguai.sesameag.util.Log.error',
+        'import io.github.aoguai.sesameag.util.FeatureFlagStore\nimport io.github.aoguai.sesameag.util.Log.error',
+    ),
+    (
+        '        const val TAG: String = "ApplicationHook" // 简化TAG',
+        '        const val TAG: String = "ApplicationHook" // 简化TAG\n\n        const val LEGACY_SLIDER_MAX_VERSION: String = "10.6.58.99999"\n        private val featureHooksScheduled = AtomicBoolean(false)\n        private var legacySliderInstalled = false',
+    ),
+    (
+        '        internal fun requireXposedInterface(): XposedInterface = frameworkInterface ?: throw IllegalStateException("XposedInterface 未初始化")',
+        '        internal fun requireXposedInterface(): XposedInterface = frameworkInterface ?: throw IllegalStateException("XposedInterface 未初始化")\n\n        @JvmStatic\n        fun getXposedInterface(): XposedInterface = requireXposedInterface()',
+    ),
+    (
+        '                        initVersionInfo(packageName)',
+        '                        initVersionInfo(packageName)\n                        scheduleFeatureHooks()',
+    ),
+    (
+        '    // --- 广播接收器 ---',
+        feature_hooks_block + '\n\n    // --- 广播接收器 ---',
+    ),
+])
+
+print("=== 自定义改动应用完成 ===")
+PYEOF
