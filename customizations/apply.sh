@@ -221,7 +221,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt', [
     ),
     (
         '        internal fun requireXposedInterface(): XposedInterface = frameworkInterface ?: throw IllegalStateException("XposedInterface 未初始化")',
-        '        internal fun requireXposedInterface(): XposedInterface = frameworkInterface ?: throw IllegalStateException("XposedInterface 未初始化")\n\n        @JvmStatic\n        fun getXposedInterface(): XposedInterface = requireXposedInterface()',
+        '        internal fun requireXposedInterface(): XposedInterface = frameworkInterface ?: throw IllegalStateException("XposedInterface 未初始化")\n\n        @JvmStatic\n        fun getXposedInterface(): XposedInterface = requireXposedInterface()\n\n        @JvmStatic\n        fun getContext(): Context? = appContext\n\n        @JvmStatic\n        fun getProcessName(): String? = finalProcessName\n\n        @JvmStatic\n        fun getClassLoader(): ClassLoader? = classLoader',
     ),
     (
         '                        initVersionInfo(packageName)',
