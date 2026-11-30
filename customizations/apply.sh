@@ -365,5 +365,28 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt', [
     ),
 ])
 
+# ---- RequestManager.kt：任何 RPC 响应命中风控/验证都写「风控日志」（覆盖余额宝/提现/游戏中心等） ----
+patch('app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt', [
+    (
+        '            val response = runCatching { JSONObject(result) }.getOrNull()\n'
+        '            if (response != null && (RpcDailyCircuit.isStopResponse(response) || RpcOfflineRisk.isHardBlocked(response))) {',
+        '            val response = runCatching { JSONObject(result) }.getOrNull()\n'
+        '            if (response != null) {\n'
+        '                // 风控日志：所有经 RequestManager 的 RPC 命中风控/验证时留痕，并带上具体方法与调用位置。\n'
+        '                val riskCode = RpcOfflineRisk.extractCode(response)\n'
+        '                val riskMessage = RpcOfflineRisk.extractMessage(response)\n'
+        '                if (RpcOfflineRisk.isOfflineRisk(riskCode, riskMessage)) {\n'
+        '                    RiskControlMonitor.reportRisk(methodLog, riskCode, riskMessage)\n'
+        '                }\n'
+        '            }\n'
+        '            if (response != null && (RpcDailyCircuit.isStopResponse(response) || RpcOfflineRisk.isHardBlocked(response))) {',
+    ),
+    (
+        'import io.github.aoguai.sesameag.util.RpcOfflineRisk',
+        'import io.github.aoguai.sesameag.util.RiskControlMonitor\n'
+        'import io.github.aoguai.sesameag.util.RpcOfflineRisk',
+    ),
+])
+
 print("=== 自定义改动应用完成 ===")
 PYEOF
