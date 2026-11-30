@@ -40,6 +40,11 @@
 - 架构是**旧版 main 风格**（`execHandler` + 常驻 Service），因此「保持唤醒」默认 true 且 WakeLock **acquire 后不放** —— 这正是旧版能后台执行的原因。
 - `ReadForestTask.java` 是无纸阅读的成熟实现，关键手法：每章真实只需 sleep `400~1200ms`，但上报的阅读时长是**随机 333~1000 秒**，服务端按上报时长结算；多本连读、每 5 章查进度、达限写 `Forest::readForest` 标记后跳过。比 AG dev 的「真实等 30s/章」快一个数量级，可作为移植参考。
 
+## 构建更新约定（每次提交构建必须遵守）
+- 每次构建更新（功能/修复/文档改动）提交时，**必须在 `README.md` 的「定制化更新日志」中追加一条**，注明：日期、提交号、更新内容（含涉及的 `customizations/` 文件）。
+- 提交信息（commit message）须写明本次更新的具体内容与目的，便于回溯。
+- 文档类改动（如 README 本身）同样记录，但无需触发构建。
+
 ## 验证方式
 - fork `zhiyu0215/Sesame-AG` 的 Actions：`Sesame-AG 自动构建（dev 每小时跟进）` 每小时查上游 dev，有更新才构建并应用补丁。
 - 本地不跑 Gradle 构建（用户偏好）；编译验证交给 GitHub Actions，报错日志回传后迭代。

@@ -13,6 +13,7 @@
   - 迁移 21 个验证码 Java 文件 + `FeatureFlagStore.kt`
   - `apply.sh` 增加补丁应用逻辑（锚点失效时显式失败）
   - 补全 `ApplicationHook` 静态访问器（`getContext`/`getProcessName`/`getClassLoader`），修复 `PuzzleCaptchaHook.java` 编译失败
+- **涉及文件**: `customizations/apply.sh`、`customizations/captcha/hook/*`（21 个 Java 文件）、`customizations/captcha/util/FeatureFlagStore.kt`
 
 ### 2026-11-30｜2. 验证延迟控制（降低风控）
 - **提交**: `faf10ed6e`
@@ -21,6 +22,7 @@
   - `FeatureFlagStore.getCaptchaVerifyDelay` 读取并钳制到 0~5000
   - 拼图路径（`PuzzleCaptchaSolver`）与老滑块路径（`BaseCaptchaHandler`）在识别到验证后延迟再执行
 - **后续演进**: 改为 `captchaVerifyDelayMin` / `captchaVerifyDelayMax` 两个字段，每次在区间内随机取值（0~10000ms，默认 1000~7000）
+- **涉及文件**: `customizations/apply.sh`（BaseModel 补丁）、`customizations/captcha/util/FeatureFlagStore.kt`、`customizations/captcha/hook/PuzzleCaptchaSolver.java`、`customizations/captcha/hook/BaseCaptchaHandler.java`
 
 ### 2026-11-30｜3. 恢复后台执行保活
 - **提交**: `383f86f0c`
@@ -28,6 +30,7 @@
   - `stayAwake` 默认值 `false -> true`（对齐 main 行为）
   - `SmartSchedulerManager` 保持唤醒开启时，等待期间也持 `WakeLock`
   - 修复切后台进程冻结导致任务/日志停滞的问题
+- **涉及文件**: `customizations/apply.sh`（BaseModel 补丁 + SmartSchedulerManager 补丁）
 
 ### 2026-11-30｜4. 无纸阅读：单次读满上限 + 达限跳过
 - **提交**: `9a58e361b`
@@ -35,6 +38,7 @@
   - `ForestRead.run` 改为循环读满服务端上限
   - 读满后写入 `FLAG_ANTFOREST_READ_DONE` 并记录已达上限
   - 后续运行识别标记后跳过执行，不再重复阅读
+- **涉及文件**: `customizations/forestread/ForestRead.kt`、`customizations/apply.sh`（BaseModel 补丁）
 
 ### 2026-11-30｜5. 无纸阅读：改用 Sesame-M 方案重写
 - **提交**: `29952e918`
@@ -44,6 +48,7 @@
   - 读满写 `FLAG_ANTFOREST_READ_DONE` 并记录次数，后续运行识别后跳过
   - 单轮预算 8 分钟，超出 `defer` 2 分钟后继续
   - 移除 `BaseModel.forestReadInterval` 每章间隔字段
+- **涉及文件**: `customizations/forestread/ForestRead.kt`（整文件重写）、`customizations/apply.sh`（移除 forestReadInterval 字段）
 
 ### 2026-11-30｜6. 风控日志（技术排障-风控日志）
 - **提交**: `c38e123f9` / `f9a693659`
@@ -57,6 +62,15 @@
   - 拼图与滑块验证识别时上报（含触发来源）
   - 新增 `RequestManager` 入口：覆盖余额宝/提现/游戏中心等不走 `checkRes` 的 RPC
   - 业务日志正文命中限流关键词时兜底补记（30s 节流）
+- **涉及文件**: `customizations/risk/RiskControlMonitor.kt`、`customizations/apply.sh`（LogCatalog/Log/RpcOfflineRisk/RequestManager 补丁）、`customizations/captcha/hook/PuzzleCaptchaSolver.java`、`customizations/captcha/hook/BaseCaptchaHandler.java`
+
+### 2026-11-30｜7. README 精简与构建约定
+- **提交**: `ebe551df2` / `901fa1365` / 本次
+- **内容**:
+  - 删除 README 全部上游内容，仅保留「定制化更新日志」与验证方式
+  - 每条构建更新注明日期、提交号、更新内容与涉及文件
+  - AGENTS.md 新增「构建更新约定」：每次提交构建须在 README 日志中追加一条（注明日期与提交号）
+- **涉及文件**: `README.md`、`AGENTS.md`
 
 ---
 
