@@ -118,7 +118,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/TimeUtil.kt', [
 patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
     (
         '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址',
-        '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址\n        modelFields.addField(autoSlideCaptchaEnabled) // 自动验证(滑动和拼图)\n        modelFields.addField(captchaVerifyDelayMin) // 自动验证延迟最小值(毫秒)\n        modelFields.addField(captchaVerifyDelayMax) // 自动验证延迟最大值(毫秒)\n        modelFields.addField(forestReadInterval) // 无纸阅读每章间隔(秒)',
+        '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址\n        modelFields.addField(autoSlideCaptchaEnabled) // 自动验证(滑动和拼图)\n        modelFields.addField(captchaVerifyDelayMin) // 自动验证延迟最小值(毫秒)\n        modelFields.addField(captchaVerifyDelayMax) // 自动验证延迟最大值(毫秒)',
     ),
     (
         '        val stayAwake: BooleanModelField =',
@@ -136,12 +136,6 @@ patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
 
         val captchaVerifyDelayMax: IntegerModelField =
             IntegerModelField("captchaVerifyDelayMax", "验证延迟最大值(毫秒)", 7000, 0, 10000)
-
-        /**
-         * 无纸阅读：每章阅读间隔，5~20 秒。
-         */
-        val forestReadInterval: IntegerModelField =
-            IntegerModelField("forestReadInterval", "无纸阅读每章间隔(秒)", 10, 5, 20)
 
         val stayAwake: BooleanModelField =''',
     ),

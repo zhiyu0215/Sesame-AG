@@ -10,11 +10,22 @@
 - 补丁分两类：新增文件放 `customizations/captcha/`（cp 落盘）；修改型文件（Log/Toast/TimeUtil/BaseModel/ApplicationHook/SmartSchedulerManager）在 apply.sh 内用锚点替换，锚点失效会显式报错。
 
 ## 无纸阅读改造
-- `customizations/forestread/ForestRead.kt` 整文件覆盖上游：每章间隔可配（BaseModel.forestReadInterval，5~20s 默认 10s）、单次运行循环读满服务端上限、读满后写 `FLAG_ANTFOREST_READ_DONE` 并记录「已达上限」，后续运行识别该标记直接跳过。
+- `customizations/forestread/ForestRead.kt` 整文件覆盖上游，移植自 Sesame-M 的 `ReadForestTask`：
+  - 每章只 `sleep 400~1200ms`，上报的阅读时长随机 333~1000s（服务端按时长结算），整轮上百章几分钟读完；
+  - 多本连读直到 `current >= total`；每 5 章查一次进度，剩余 ≤8g 时每章查；连续 6 章无增益/无数据则换书；
+  - 单轮预算 8 分钟（受常驻任务唤醒锁 10 分钟约束），超预算 `defer` 2 分钟后继续；
+  - 读满写 `FLAG_ANTFOREST_READ_DONE` 并把次数存 `forest_read_state.doneCount`，日志「本日已执行无纸化阅读 N 次，已达上限」；
+  - 再次运行命中该标记 → 日志「…已达上限，跳过执行」并直接返回，不再重复阅读。
+- 已废弃：上游「每章真实等 30s + 逐章 defer 续接」的旧实现，以及曾短暂加过的 `BaseModel.forestReadInterval` 字段。
 
 ## 其他自定义
 - 验证延迟：BaseModel.captchaVerifyDelayMin/Max（0~10000ms，默认 1000/7000），每次识别到验证时在区间内随机取值。
 - 后台保活：stayAwake 默认改 true；SmartSchedulerManager 在保持唤醒开启时等待期间也持 WakeLock（对齐旧版 main 行为）。
+
+## 参考资料仓库：aw1y2z/Sesame-M
+- 本地路径 `/workspace/sesame-m`。芝麻粒家族 **Java 版**分支（257 Java 文件，包名 `io.github.aw1y2z.sesame`），同样是 libxposed 102，自带 `util/compat/` 兼容层与 `CaptchaHook`、`SimplePageManager` 等（与 AG dev 迁移的那批文件同源）。
+- 架构是**旧版 main 风格**（`execHandler` + 常驻 Service），因此「保持唤醒」默认 true 且 WakeLock **acquire 后不放** —— 这正是旧版能后台执行的原因。
+- `ReadForestTask.java` 是无纸阅读的成熟实现，关键手法：每章真实只需 sleep `400~1200ms`，但上报的阅读时长是**随机 333~1000 秒**，服务端按上报时长结算；多本连读、每 5 章查进度、达限写 `Forest::readForest` 标记后跳过。比 AG dev 的「真实等 30s/章」快一个数量级，可作为移植参考。
 
 ## 验证方式
 - fork `zhiyu0215/Sesame-AG` 的 Actions：`Sesame-AG 自动构建（dev 每小时跟进）` 每小时查上游 dev，有更新才构建并应用补丁。
