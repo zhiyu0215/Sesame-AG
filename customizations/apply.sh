@@ -388,5 +388,68 @@ patch('app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt', [
     ),
 ])
 
+# ---- AntForest.kt：蚂蚁森林「您暂时无法使用蚂蚁森林，请X天后再试」受限检测（GR v2.0.1 第6条） ----
+patch('app/src/main/java/io/github/aoguai/sesameag/task/antForest/AntForest.kt', [
+    (
+        '    private val rebornScanLimitReached = AtomicBoolean(false)\n    private var tryCountInt: Int? = null',
+        '''    /** 蚂蚁森林账号受限提示文案（"您暂时无法使用蚂蚁森林，请X天后再试…"）。 */
+    private val FOREST_RESTRICT_NOTICE = "暂时无法使用蚂蚁森林"
+
+    /** 当日出现账号受限的标识，出现后当天不再尝试好友浇水和收取好友/PK能量。 */
+    private val FOREST_RESTRICT_FLAG = "AntForest::restricted"
+
+    /** 账号受限原文的缓存键，跳过日志里带上服务端原文（含具体天数）。 */
+    private val FOREST_RESTRICT_TIP_KEY = "ForestRestrictTip"
+
+    /** 未记录到服务端原文时使用的提示文案。 */
+    private val FOREST_RESTRICT_DEFAULT_TIP =
+        "您暂时无法使用蚂蚁森林，请4天后再试，同时遵守《蚂蚁森林用户使用须知》"
+
+    /** 账号受限提示原文，用于在跳过日志中告诉用户原因和天数。 */
+    private fun forestRestrictTip(): String {
+        val tip = RuntimeInfo.getInstance().getString(FOREST_RESTRICT_TIP_KEY)
+        return if (tip.isEmpty()) FOREST_RESTRICT_DEFAULT_TIP else tip
+    }
+
+    /** 当天是否已出现账号受限。 */
+    private fun isForestRestricted(): Boolean = Status.hasFlagToday(FOREST_RESTRICT_FLAG)
+
+    /**
+     * 从浇水/收取能量的返回文案中识别账号限制，并打上当天标识；
+     * 当天只提示一次。
+     */
+    private fun checkForestRestrict(resultDesc: String?) {
+        if (resultDesc.isNullOrBlank() || !resultDesc.contains(FOREST_RESTRICT_NOTICE)) return
+        if (isForestRestricted()) return
+        Log.record("蚂蚁森林🚫$resultDesc，今日不再进行好友浇水和收取好友/PK能量（组队/真爱合种除外）")
+        RuntimeInfo.getInstance().put(FOREST_RESTRICT_TIP_KEY, resultDesc)
+        Status.setFlagToday(FOREST_RESTRICT_FLAG)
+    }
+
+    private val rebornScanLimitReached = AtomicBoolean(false)
+    private var tryCountInt: Int? = null''',
+    ),
+    (
+        '    private fun collectWater(wateringBubble: JSONObject) {\n        try {\n            val friendId = wateringBubble.optString("userId")',
+        '    private fun collectWater(wateringBubble: JSONObject) {\n        try {\n            if (isForestRestricted()) {\n                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过收取浇水能量")\n                return\n            }\n            val friendId = wateringBubble.optString("userId")',
+    ),
+    (
+        '    private fun collectReturnEnergy(wateringBubble: JSONObject) {\n        try {\n            val friendId = wateringBubble.getString("userId")',
+        '    private fun collectReturnEnergy(wateringBubble: JSONObject) {\n        try {\n            if (isForestRestricted()) {\n                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过收取复活回赠能量")\n                return\n            }\n            val friendId = wateringBubble.getString("userId")',
+    ),
+    (
+        '                Log.forest(successMessage + "失败:" + joEnergy.optString("resultDesc"))\n                Log.forest(response)\n                return null',
+        '                val resultDesc = joEnergy.optString("resultDesc")\n                Log.forest(successMessage + "失败:" + resultDesc)\n                Log.forest(response)\n                checkForestRestrict(resultDesc)\n                return null',
+    ),
+    (
+        '            if (usingUserProps.length() == 0) return\n\n            for (i in 0..<usingUserProps.length()) {',
+        '            if (usingUserProps.length() == 0) return\n\n            if (isForestRestricted()) {\n                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过收取炸弹卡能量")\n                return\n            }\n\n            for (i in 0..<usingUserProps.length()) {',
+    ),
+    (
+        '                Log.forest("waterFriends: 浇水总开关关闭，跳过好友浇水")\n                return\n            }\n            val taskUid = UserMap.currentUid',
+        '                Log.forest("waterFriends: 浇水总开关关闭，跳过好友浇水")\n                return\n            }\n            if (isForestRestricted()) {\n                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过好友浇水")\n                return\n            }\n            val taskUid = UserMap.currentUid',
+    ),
+])
+
 print("=== 自定义改动应用完成 ===")
 PYEOF
