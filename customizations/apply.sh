@@ -47,6 +47,16 @@ else
     exit 1
 fi
 
+# 改动2.6: 复制风控日志聚合器（滑块/拼图验证与「人气太旺啦」的模块/功能归档）
+RISK_SRC="customizations/risk/RiskControlMonitor.kt"
+if [ -f "$RISK_SRC" ]; then
+    cp "$RISK_SRC" "$UTIL_DST/"
+    echo "✅ 已复制 RiskControlMonitor.kt -> $UTIL_DST/"
+else
+    echo "❌ 未找到 $RISK_SRC，终止"
+    exit 1
+fi
+
 # 改动3~7: 对 5 个「修改型」文件做精确锚点补丁（锚点缺失会显式失败，绝不静默跳过）
 python3 - <<'PYEOF'
 import sys
@@ -281,6 +291,77 @@ patch('app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt', [
     (
         '    // --- 广播接收器 ---',
         feature_hooks_block + '\n\n    // --- 广播接收器 ---',
+    ),
+])
+
+# ---- LogCatalog.kt：新增「风控日志」通道（技术排障） ----
+patch('app/src/main/java/io/github/aoguai/sesameag/util/LogCatalog.kt', [
+    (
+        '    CAPTURE("抓包"),\n    SYSTEM("系统");',
+        '    CAPTURE("抓包"),\n    RISK_CONTROL("风控"),\n    SYSTEM("系统");',
+    ),
+    (
+        '        description = "Hook 请求响应、自定义 RPC 与抓包调试日志",\n'
+        '        viewerGroup = LogViewerGroup.TECHNICAL,\n'
+        '        visibleInViewer = true,\n'
+        '    );',
+        '        description = "Hook 请求响应、自定义 RPC 与抓包调试日志",\n'
+        '        viewerGroup = LogViewerGroup.TECHNICAL,\n'
+        '        visibleInViewer = true,\n'
+        '    ),\n'
+        '    RISK_CONTROL(\n'
+        '        loggerName = "risk_control",\n'
+        '        displayName = "风控日志",\n'
+        '        moduleDomain = LogModuleDomain.SYSTEM,\n'
+        '        techKind = LogTechKind.RISK_CONTROL,\n'
+        '        description = "滑块/拼图验证与「人气太旺啦」限流命中时，记录触发时的模块与功能",\n'
+        '        viewerGroup = LogViewerGroup.TECHNICAL,\n'
+        '        visibleInViewer = true,\n'
+        '    );',
+    ),
+])
+
+# ---- Log.kt：抓取最近业务活动 + 新增 risk() 写入风控通道 ----
+patch('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt', [
+    (
+        '    private fun write(channel: LogChannel, severity: Severity, msg: String, type: Int = 1) {\n'
+        '        if (channel.mirrorToRecord && type == 1) {',
+        '    private fun write(channel: LogChannel, severity: Severity, msg: String, type: Int = 1) {\n'
+        '        RiskControlMonitor.noteActivity(channel, msg)\n'
+        '        if (channel.mirrorToRecord && type == 1) {',
+    ),
+    (
+        '    private fun business(channel: LogChannel, msg: String, type: Int = 1) {\n'
+        '        write(channel, Severity.INFO, msg, type)\n'
+        '    }',
+        '    private fun business(channel: LogChannel, msg: String, type: Int = 1) {\n'
+        '        write(channel, Severity.INFO, msg, type)\n'
+        '    }\n\n'
+        '    /** 风控日志：独立通道，不与业务日志掺杂 */\n'
+        '    @JvmStatic\n'
+        '    fun risk(msg: String) {\n'
+        '        write(LogChannel.RISK_CONTROL, Severity.INFO, msg)\n'
+        '    }\n\n'
+        '    @JvmStatic\n'
+        '    fun risk(tag: String, msg: String) {\n'
+        '        risk(formatTaggedMessage(tag, msg))\n'
+        '    }',
+    ),
+])
+
+# ---- RpcOfflineRisk.kt：命中风控/验证时写「风控日志」 ----
+patch('app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt', [
+    (
+        '        if (!isOfflineRisk(code, message)) {\n'
+        '            return false\n'
+        '        }\n'
+        '        if (!ApplicationHookConstants.isOffline()) {',
+        '        if (!isOfflineRisk(code, message)) {\n'
+        '            return false\n'
+        '        }\n'
+        '        // 风控日志：无论是否已处于离线态都按「模块+功能」记录一次，便于定位触发源。\n'
+        '        RiskControlMonitor.reportRisk(source, code, message)\n'
+        '        if (!ApplicationHookConstants.isOffline()) {',
     ),
 ])
 

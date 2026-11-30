@@ -22,6 +22,18 @@
 - 验证延迟：BaseModel.captchaVerifyDelayMin/Max（0~10000ms，默认 1000/7000），每次识别到验证时在区间内随机取值。
 - 后台保活：stayAwake 默认改 true；SmartSchedulerManager 在保持唤醒开启时等待期间也持 WakeLock（对齐旧版 main 行为）。
 
+## 风控日志（日志中心-技术排障-风控日志）
+- 新增通道 `LogChannel.RISK_CONTROL`（loggerName `risk_control`，`mirrorToRecord=false`，不进「全部日志」），日志中心按 `LogCatalog.viewerSections()` 动态渲染，无需改 UI。
+- `customizations/risk/RiskControlMonitor.kt`（复制到 util/）负责归档：输出格式 `⛔ 风控命中｜类型=…｜模块=…｜功能=…｜码=…｜详情=…`。
+  - 模块：用 RPC 来源（如 `AntOrchard.grownRecords`）在 `LogCatalog` 别名表反查模块名，查不到回落到「最近一次业务日志所属模块」；功能即 RPC 来源本身（类.方法）。
+  - 「最近一次业务活动」由 `Log.write()` 调用 `noteActivity()` 采集（LOG/RISK/CAPTURE 通道跳过，防自我覆盖）。
+- 三个上报入口（apply.sh 锚点补丁）：
+  1. `RpcOfflineRisk.enterOfflineIfNeeded`：所有 checkRes 风控响应都会经过，`code=1009`/含「人气太旺」→ 限流类；含验证关键词 → 验证码类。
+  2. `PuzzleCaptchaSolver.analyze`（识别到拼图滑块时）＋ `currentSource` 字段（验证弹窗/XRiver页面/H5风险页）。
+  3. `BaseCaptchaHandler`（发现「向右滑动验证/拖动滑块」文本时）。
+- 兜底：业务日志正文直接命中限流关键词时，`noteActivity` 会补记一条（同文案 30s 节流）。
+- 改源码 + 跑 apply.sh 前**必须先 `git restore app/src/main/java/`**，否则 stayAwake 等一次性锚点会因已替换而报「锚点未找到」。
+
 ## 参考资料仓库：aw1y2z/Sesame-M
 - 本地路径 `/workspace/sesame-m`。芝麻粒家族 **Java 版**分支（257 Java 文件，包名 `io.github.aw1y2z.sesame`），同样是 libxposed 102，自带 `util/compat/` 兼容层与 `CaptchaHook`、`SimplePageManager` 等（与 AG dev 迁移的那批文件同源）。
 - 架构是**旧版 main 风格**（`execHandler` + 常驻 Service），因此「保持唤醒」默认 true 且 WakeLock **acquire 后不放** —— 这正是旧版能后台执行的原因。

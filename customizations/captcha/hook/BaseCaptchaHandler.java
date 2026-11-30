@@ -72,6 +72,10 @@ public abstract class BaseCaptchaHandler {
                 return false; // 未找到关键视图，返回 false 让其他处理器尝试
             }
             Log.record("滑动验证🆘发现滑动验证文本:" + slideTextInDialog.getText()+"[" + UserMap.getCurrentMaskName() + "]");
+            // 风控日志：滑块验证命中时记录当前执行上下文，便于定位触发风控的功能。
+            io.github.aoguai.sesameag.util.RiskControlMonitor.reportCaptcha(
+                    "滑块验证(页面文本)",
+                    "命中「" + slideTextInDialog.getText() + "」验证提示");
             try {
                 Thread.sleep(500L); // 等待界面稳定
             } catch (InterruptedException e) {

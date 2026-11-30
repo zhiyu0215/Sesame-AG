@@ -110,6 +110,8 @@ public final class PuzzleCaptchaSolver {
     private static boolean fallbackFired;
     /** 拼图方案是否正在接管验证（供页面处理器判断是否要先让路）。 */
     private static volatile boolean handling;
+    /** 本轮验证的触发来源（验证弹窗 / XRiver页面 / H5风险页），用于风控日志定位。 */
+    private static volatile String currentSource = "未知来源";
     /** 本轮是否真的识别到并拖动过拼图：页面兜底的“请手动完成”只在这种情况下提示。 */
     private static volatile boolean sawPuzzle;
 
@@ -155,6 +157,7 @@ public final class PuzzleCaptchaSolver {
             return false;
         }
         handling = true;
+        currentSource = source == null ? "未知来源" : source;
         final int window = Math.max(3, maxPolls);
         MAIN.post(() -> {
             if (dialog != null) {
@@ -213,6 +216,7 @@ public final class PuzzleCaptchaSolver {
                 return;
             }
             quiet = true;
+            currentSource = source == null ? "未知来源" : source;
             maxPolls = PASSIVE_POLLS;
             polls = 0;
             noWebPolls = 0;
@@ -547,6 +551,10 @@ public final class PuzzleCaptchaSolver {
         }
         // 先把拖动排到主线程，再做整屏截图存档：PNG 压缩一张 1080x2400 的图要 1~2 秒，
         // 放在拖动前会把验证页等没（实测 08:39 那次就是存档期间页面已被关掉）。
+        // 风控日志：识别到拼图验证时，记录触发来源与识别结果，便于定位是哪个功能触发的风控。
+        io.github.aoguai.sesameag.util.RiskControlMonitor.reportCaptcha(
+                "拼图验证(" + currentSource + ")",
+                "识别到拼图滑块，位移=" + match.displacement + " 方法=" + match.method);
         final long verifyDelay = io.github.aoguai.sesameag.util.FeatureFlagStore.getCaptchaVerifyDelay();
         if (verifyDelay <= 0L) {
             MAIN.post(() -> swipe(target, web, slider, match, startX, startY, trackEndX,
