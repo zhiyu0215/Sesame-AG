@@ -107,7 +107,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/TimeUtil.kt', [
 patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
     (
         '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址',
-        '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址\n        modelFields.addField(autoSlideCaptchaEnabled) // 自动验证(滑动和拼图)',
+        '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址\n        modelFields.addField(autoSlideCaptchaEnabled) // 自动验证(滑动和拼图)\n        modelFields.addField(captchaVerifyDelay) // 自动验证延迟(毫秒)',
     ),
     (
         '        val stayAwake: BooleanModelField =',
@@ -116,6 +116,12 @@ patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
          */
         val autoSlideCaptchaEnabled: BooleanModelField =
             BooleanModelField("autoSlideCaptchaEnabled", "自动验证(滑动和拼图)", true)
+
+        /**
+         * 自动验证延迟：识别到需要验证后，等待该毫秒数再执行滑动，0~5000。
+         */
+        val captchaVerifyDelay: IntegerModelField =
+            IntegerModelField("captchaVerifyDelay", "验证延迟(毫秒)", 800, 0, 5000)
 
         val stayAwake: BooleanModelField =''',
     ),

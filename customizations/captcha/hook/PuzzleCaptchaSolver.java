@@ -547,8 +547,15 @@ public final class PuzzleCaptchaSolver {
         }
         // 先把拖动排到主线程，再做整屏截图存档：PNG 压缩一张 1080x2400 的图要 1~2 秒，
         // 放在拖动前会把验证页等没（实测 08:39 那次就是存档期间页面已被关掉）。
-        MAIN.post(() -> swipe(target, web, slider, match, startX, startY, trackEndX,
-                choice.pending, release));
+        final long verifyDelay = io.github.aoguai.sesameag.util.FeatureFlagStore.getCaptchaVerifyDelay();
+        if (verifyDelay <= 0L) {
+            MAIN.post(() -> swipe(target, web, slider, match, startX, startY, trackEndX,
+                    choice.pending, release));
+        } else {
+            Log.i(TAG, "识别到拼图验证，按配置延迟 " + verifyDelay + "ms 后开始拖动");
+            MAIN.postDelayed(() -> swipe(target, web, slider, match, startX, startY, trackEndX,
+                    choice.pending, release), verifyDelay);
+        }
         try {
             String sampleName = saveSample(bitmap, "matched-d" + match.displacement);
             // 成功时要把“补齐缺口的完整图”落盘，PNG 压缩同样放到拖动之后的工作线程做。

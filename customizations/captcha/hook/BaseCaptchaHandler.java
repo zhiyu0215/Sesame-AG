@@ -79,6 +79,17 @@ public abstract class BaseCaptchaHandler {
                 Log.record("滑动验证🆘等待界面稳定时被中断: " + e);
                 return false;
             }
+            long verifyDelay = io.github.aoguai.sesameag.util.FeatureFlagStore.getCaptchaVerifyDelay();
+            if (verifyDelay > 0L) {
+                Log.record("滑动验证🆘发现滑动验证，按配置延迟 " + verifyDelay + "ms 后开始滑动");
+                try {
+                    Thread.sleep(verifyDelay);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    Log.record("滑动验证🆘验证延迟等待时被中断: " + e);
+                    return false;
+                }
+            }
             // 执行滑动验证
             return performSlideAndVerify(activity, slideTextInDialog);
         } catch (Exception e) {
