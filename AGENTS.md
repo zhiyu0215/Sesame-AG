@@ -22,6 +22,16 @@
 - 验证延迟：BaseModel.captchaVerifyDelayMin/Max（0~10000ms，默认 1000/7000），每次识别到验证时在区间内随机取值。
 - 后台保活：stayAwake 默认改 true；SmartSchedulerManager 在保持唤醒开启时等待期间也持 WakeLock（对齐旧版 main 行为）。
 
+## 蚂蚁森林受限检测（移植 GR v2.0.1 第6条）
+- 目的：检测「您暂时无法使用蚂蚁森林，请X天后再试」，出现后当天不再浇水和收取能量，避免连续无效请求。
+- 实现（`customizations/apply.sh` 对 `AntForest.kt` 做锚点补丁）：
+  - 常量：`FOREST_RESTRICT_NOTICE="暂时无法使用蚂蚁森林"`、`FOREST_RESTRICT_FLAG="AntForest::restricted"`、`FOREST_RESTRICT_TIP_KEY="ForestRestrictTip"`
+  - `forestRestrictTip()`：从 `RuntimeInfo` 读取缓存的服务端原文（含天数）
+  - `isForestRestricted()`：基于 `Status.hasFlagToday("AntForest::restricted")` 判断当天是否已受限
+  - `checkForestRestrict(resultDesc)`：从返回文案识别受限，打当天标记，当天只提示一次
+  - 插入点：`collectWater`、`collectReturnEnergy`、`collectEnergyBomb`、`waterFriends` 在收取/浇水前检查 `isForestRestricted()`，受限后跳过并记录日志；`processCollectResult` 在 `ResChecker.checkRes` 失败后调用 `checkForestRestrict(resultDesc)`
+- 第5条（拼图验证完整图对比+成功位置统计）已在 `customizations/captcha/hook/PuzzleHistory.java` 中存在，与 GR v2.0.1 同版，无需重复移植。
+
 ## 风控日志（日志中心-技术排障-风控日志）
 - 新增通道 `LogChannel.RISK_CONTROL`（loggerName `risk_control`，`mirrorToRecord=false`，不进「全部日志」），日志中心按 `LogCatalog.viewerSections()` 动态渲染，无需改 UI。
 - `customizations/risk/RiskControlMonitor.kt`（复制到 util/）负责归档：输出格式 `⛔ 风控命中｜类型=…｜模块=…｜功能=…｜调用=…｜接口=…｜码=…｜详情=…`。

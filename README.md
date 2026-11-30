@@ -72,6 +72,18 @@
   - AGENTS.md 新增「构建更新约定」：每次提交构建须在 README 日志中追加一条（注明日期与提交号）
 - **涉及文件**: `README.md`、`AGENTS.md`
 
+### 2026-11-30｜8. 蚂蚁森林受限检测（移植 GR v2.0.1 第6条）
+- **提交**: `d97839752`
+- **内容**:
+  - 新增 `FOREST_RESTRICT_NOTICE`（"暂时无法使用蚂蚁森林"）、`FOREST_RESTRICT_FLAG`（"AntForest::restricted"）、`FOREST_RESTRICT_TIP_KEY` 常量
+  - `forestRestrictTip()`：获取缓存的受限提示原文（含服务端天数）
+  - `isForestRestricted()`：当天是否已出现受限（基于 `Status.hasFlagToday`）
+  - `checkForestRestrict(resultDesc)`：从收取/浇水返回文案中识别受限，打当天标记，当天只提示一次
+  - `collectWater` / `collectReturnEnergy` / `collectEnergyBomb` / `waterFriends`：在收取/浇水前检查 `isForestRestricted()`，受限后跳过并记录「蚂蚁森林🚫…」日志
+  - `processCollectResult`：在 `ResChecker.checkRes` 失败后调用 `checkForestRestrict(resultDesc)`，识别「请X天后再试」
+- **说明**: 第5条（拼图验证完整图对比+成功位置统计）已在 `PuzzleHistory.java` 中存在，与 GR v2.0.1 同版，无需重复移植。
+- **涉及文件**: `customizations/apply.sh`（AntForest.kt 补丁）
+
 ---
 
 ## 验证方式
