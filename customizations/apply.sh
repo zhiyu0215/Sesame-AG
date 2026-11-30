@@ -125,6 +125,37 @@ patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
 
         val stayAwake: BooleanModelField =''',
     ),
+    (
+        '            BooleanModelField("stayAwake", "保持唤醒", false).withDesc(',
+        '            BooleanModelField("stayAwake", "保持唤醒", true).withDesc(',
+    ),
+])
+
+# ---- SmartSchedulerManager.kt：保持唤醒开启时，等待期间也持锁，避免后台进程被冻结 ----
+patch('app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartSchedulerManager.kt', [
+    (
+        '''                // 公共定时器等待调用方指定的触发间隔，保留到点执行语义；不是额外业务限速。
+                delay(finalDelay)''',
+        '''                // 公共定时器等待调用方指定的触发间隔，保留到点执行语义；不是额外业务限速。
+                // 保持唤醒开启时，等待期间也持锁，避免后台进程被冻结导致计时停滞。
+                if (BaseModel.stayAwake.value == true) {
+                    executionWakeLock = acquireWakeLock(finalDelay + 5000)
+                }
+                delay(finalDelay)''',
+    ),
+    (
+        '''                if (isActive) {
+                    Log.record(TAG, "▶️ 开始执行: [$taskName] | ID:$taskId")
+                    executionWakeLock = if (BaseModel.stayAwake.value == true) {
+                        acquireWakeLock(PersistentScheduleDefaults.DEFAULT_EXECUTION_WAKELOCK_MS)
+                    } else {
+                        null
+                    }
+                    // 调度回调不触碰 UI，保持在后台调度执行，避免占用宿主主线程造成 ANR。''',
+        '''                if (isActive) {
+                    Log.record(TAG, "▶️ 开始执行: [$taskName] | ID:$taskId")
+                    // 调度回调不触碰 UI，保持在后台调度执行，避免占用宿主主线程造成 ANR。''',
+    ),
 ])
 
 # ---- ApplicationHook.kt：import + 常量 + 暴露 XposedInterface + 安装方法 + 调用 ----
