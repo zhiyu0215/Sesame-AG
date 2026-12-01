@@ -34,3 +34,5 @@
 ## 验证方式
 - fork `zhiyu0215/Sesame-AG` 的 Actions：`Sesame-AG 自动构建（dev 每小时跟进）` 每小时查上游 dev，有更新才构建并应用补丁。
 - 本地不跑 Gradle 构建（用户偏好）；编译验证交给 GitHub Actions，报错日志回传后迭代。
+- **触发构建后不必轮询等待结果**：触发成功（HTTP 204）即可结束回复，用户自行到 Actions 页面查看成败，失败后再回传日志。
+- 触发方式：`POST /repos/zhiyu0215/Sesame-AG/actions/workflows/build-sesame-ag.yml/dispatches`，body `{"ref":"dev"}`；返回 422 提示无 `workflow_dispatch` 通常是 YAML 被改坏（GitHub 视该工作流为无效）。
