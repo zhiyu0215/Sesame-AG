@@ -4,6 +4,10 @@
 - `dev` 分支已整体迁移到 **libxposed API 102**（禁止调用 `de.robv.android.xposed`）。
 - 包名：`io.github.aoguai.sesameag`。
 
+## 构建留痕约定（每次构建必须遵守）
+- **README 更新日志**：每次构建（上游同步 / 自定义改动 / 回退）都要在 `README.md` 按现有模板新增一条：`## YYYY-MM-DD` → `### \`vX.Y.Z-YYYYMMDD-<短哈希>\` · HH:MM 构建` → 核心改动条目。日期段倒序，只写核心重点。
+- **构建日志体现核心功能**：`customizations/build-highlights.md` 是当前版本核心自定义功能清单，`build-sesame-ag.yml` 生成 Release 说明时自动追加为「✨ 本次构建核心重点功能」。功能增删时同步改该文件。
+
 ## 验证码迁移（自动验证/滑动/拼图）
 - 以 `customizations/` 补丁方式维护：`customizations/apply.sh` 在 GitHub Actions 构建前应用。
 - 原因：`build-sesame-ag.yml` 用 `git merge upstream/dev -X theirs` 同步上游，源码树的直接改动会在冲突时被上游覆盖，因此迁移只能走构建时补丁。
@@ -30,3 +34,5 @@
 ## 验证方式
 - fork `zhiyu0215/Sesame-AG` 的 Actions：`Sesame-AG 自动构建（dev 每小时跟进）` 每小时查上游 dev，有更新才构建并应用补丁。
 - 本地不跑 Gradle 构建（用户偏好）；编译验证交给 GitHub Actions，报错日志回传后迭代。
+- **触发构建后不必轮询等待结果**：触发成功（HTTP 204）即可结束回复，用户自行到 Actions 页面查看成败，失败后再回传日志。
+- 触发方式：`POST /repos/zhiyu0215/Sesame-AG/actions/workflows/build-sesame-ag.yml/dispatches`，body `{"ref":"dev"}`；返回 422 提示无 `workflow_dispatch` 通常是 YAML 被改坏（GitHub 视该工作流为无效）。

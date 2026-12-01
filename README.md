@@ -1,93 +1,101 @@
-<div align="center">
-  <img src="artwork/sesame-ag-app-icon.svg" width="140" alt="Sesame-AG Logo" />
-  <h1>Sesame-AG</h1>
-  <p><strong>面向学习研究场景的独立演进 Android LSPosed 模块。</strong></p>
+# 芝麻粒 AG DEV · 构建更新记录
 
-  <p>
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/Sesame-AG/Sesame-AG?style=flat-square&color=orange" alt="License" /></a>
-    <a href="https://github.com/Sesame-AG/Sesame-AG/discussions"><img src="https://img.shields.io/github/discussions/Sesame-AG/Sesame-AG?style=flat-square&color=success" alt="Discussions" /></a>
-  </p>
+> 本文件仅记录本仓库每次构建的核心更新内容，按时间**倒序**排列。
+> 上游源码说明、安装与使用文档请参见上游仓库。
 
-  <p><code>Sesame-AG</code> 一个面向学习研究场景的 Alipay LSPosed 模块分支。</p>
-</div>
+当前基线版本：`v0.2.8`　｜　分支：`dev`　｜　构建方式：GitHub Actions 自动构建
 
 ---
 
-## 🚀 项目简介
+## 2026-12-02
 
-本项目参考了多条公开实现思路，是独立演进的研究分支，由项目维护团队与社区贡献者共同维护，遵循开源协作原则，与各上游项目独立运作。
+### `v0.2.8-20261202-fb091bd7` · 构建中
 
-> [!IMPORTANT]
-> 为避免滥用，确保模块以学习研究为主的定位，当前仓库仅对以下环境组合提供“支持维护”：
->
-> - `LSPosed（libxposed API 102+；模块框架 min/target API 均为 102）`
-> - `已 Root`
-> - `Android 16+`
-> - `目标应用版本 >=v10.3.96.8100`
->
-> 上述范围之外的框架版本、系统版本、运行条件或仅能在非上述环境中复现的问题，可能仍会被讨论，但不属于项目维护团队承诺持续适配、优先处理或长期回归验证的范围。
+- **构建日志体现核心功能**：新增 `customizations/build-highlights.md` 维护当前版本核心自定义功能清单，Release 说明自动追加「✨ 本次构建核心重点功能」段落
+- **确立构建留痕约定**：每次构建按模板在 README 补更新日志、在构建日志体现核心重点功能
+- 修复 Release 说明 heredoc 缩进错误导致的 workflow 无效（`workflow_dispatch` 丢失）
 
-请先确认你已经接受本仓库 [LEGAL.md](LEGAL.md) 中整理的许可说明、使用边界、风险提示与免责声明。
+### `v0.2.8-20261202-fd383e22` · 01:53 构建
 
-当你下载、克隆、编译、安装、运行、修改、分发或以其他方式使用本项目时，即视为你已经阅读、理解并接受 [LICENSE](LICENSE) 与本仓库 [LEGAL.md](LEGAL.md) 中的相关说明。
+**上游同步（4 项）**
 
----
-
-## 🤝 社区与贡献
-
-我们鼓励每一位研究者参与到 `Sesame-AG` 的建设中来，共同维护一个健康、积极的开源环境。
-
-- **分享 RPC 配置**：如果你发现了有趣的 RPC 调用或实用的调试配置，欢迎前往 [RPC 分享讨论区](https://github.com/Sesame-AG/Sesame-AG/discussions/categories/rpc-%E5%88%86%E4%BA%AB) 进行分享。
-- **讨论想法**：有好的想法？请优先通过 [Discussions](https://github.com/Sesame-AG/Sesame-AG/discussions) 进行交流，确保 Issue 列表聚焦于可复现的技术问题。
-- **参与开发**：请参考 [CONTRIBUTING.md](CONTRIBUTING.md) 了解协作规范。
+| 提交 | 内容 |
+|------|------|
+| `94444525` | 修正物种刮卡、巡护道具与海洋领奖结果判断 |
+| `7fe8b9e0` | 无纸阅读查询鉴权失效后支持重新登录 |
+| `39bc0d19` | 蚂蚁庄园支持饲料兑换面包，完善任务领奖与资源消费续接 |
+| `0c0d61bc` | 接入 P2E 非时长任务，补齐游戏进度与上报回执解析 |
 
 ---
 
-## ⚖️ 法律与协议
+## 2026-11-30　自定义改动集中提交
 
-在使用本项目之前，请务必阅读并理解以下文档：
+### 无纸阅读（`29952e91`、`9a58e361`）
 
-- [LEGAL.md](LEGAL.md)：包含许可说明、使用边界、风险提示与免责声明。
-- [LICENSE](LICENSE)：项目采用 **AGPL-3.0** 协议开源。
+- `29952e91` **用 Sesame-M 方案重写无纸阅读**
+  - 每章仅 `sleep 400~1200ms`，上报阅读时长随机 `333~1000s`（服务端按上报时长结算），整轮上百章几分钟读完
+  - 多本连读直到 `current >= total`
+  - 每 5 章查一次进度；剩余 ≤8g 时每章查
+  - 连续 6 章无增益 / 无数据则换书
+  - 单轮预算 8 分钟（受常驻任务唤醒锁 10 分钟约束），超预算 `defer` 2 分钟后继续
+  - 读满写 `FLAG_ANTFOREST_READ_DONE`，次数存 `forest_read_state.doneCount`；再次运行命中标记则日志提示已达上限并直接返回
+- `9a58e361` 无纸阅读：单次读满上限 + 每章间隔可配 + 达限跳过
 
-<details>
-<summary><b>点击查看：研究参考与技术源流</b></summary>
+### 后台保活（`383f86f0`）
 
-本项目在独立演进过程中，曾参考或吸收了以下公开维护线的实现思路（按时间/关联度排序）：
+- `stayAwake` 默认改为 `true`
+- `SmartSchedulerManager` 在保持唤醒开启时，等待期间同样持有 WakeLock（对齐旧版 main 行为）
 
-早期起点 ([yongjun925/autocollectenergy](https://github.com/yongjun925/autocollectenergy)) -> `XQuickEnergy` 系列 ([pansong291](https://github.com/pansong291/XQuickEnergy) / [constanline](https://github.com/constanline/XQuickEnergy)) -> `Sesame` 系列 ([LazyImmortal](https://github.com/LazyImmortal/Sesame) / [TKaxv-7S](https://github.com/TKaxv-7S/Sesame-TK) / [Liujishou](https://github.com/Liujishou/Sesame-TK-Fork) / [Fansirsqi](https://github.com/Fansirsqi/Sesame-TK))。
+### 验证延迟控制（`faf10ed6`）
 
-再次强调：`Sesame-AG` 现已进入独立演进阶段，历史源流仅供技术参考，不代表单一的法律继承关系。
+- 新增 `BaseModel.captchaVerifyDelayMin / Max`（`0~10000ms`，默认 `1000 / 7000`）
+- 每次识别到验证时在该区间内随机取值，降低风控命中率
 
-</details>
+### 自动验证迁移（`9027fde4`、`241dd6d3`）
 
----
-
-## 开源协议
-
-### 协议说明
-
-> [!NOTE]
-> 由于历史代码跨越多个维护阶段，协议更适合按时间切分理解：
-
-| 时间范围 / 版本节点 | 适用说明 |
-| --- | --- |
-| **2024 年 7 月 15 日之前** 的历史代码 | 按上游公开说明，主要落在 `Apache-2.0` 语境。 |
-| **2024 年 7 月 15 日** 起的后续代码 | 仓库历史说明曾表述为 `GPLv3`，并附带“禁止商业用途、禁止二次修改后闭源发布”的项目声明。 |
-| **2025 年 7 月 23 日** 起至 **2025 年 12 月 15 日** 之间的本仓库历史说明 | 仓库声明曾切换到 [WTFPL](https://www.wtfpl.net/)。 |
-| 2025 年 12 月 15 日-`3871-0.0.3` 版本 | 项目开源协议为 `GPLv3`，并继续附带相同的项目声明。 |
-| `3871-0.0.3` 版本起 | 项目开源协议调整为 `AGPL-3.0`。 |
-
-### 相关文档
-
-- [LEGAL.md](LEGAL.md)：适用说明、非代码资产边界、风险提示与免责声明。
-- [CONTRIBUTING.md](CONTRIBUTING.md)：Issue / PR 规则与协作边界。
+- `9027fde4` 将 GR 的自动验证（滑动、拼图）迁移为**构建时补丁**，落盘至 `customizations/captcha/`
+- `241dd6d3` 补全 `ApplicationHook` 静态访问器，修复编译失败
 
 ---
 
-## 贡献者
+## 2026-11-29
 
-感谢所有为 `Sesame-AG` 提交代码、修复问题、补全文档与改进协作流程的贡献者。
+### 补丁体系建立（`cb0eee0d`）
 
-[![贡献者头像墙](https://contrib.rocks/image?repo=Sesame-AG/Sesame-AG&max=200)](https://github.com/Sesame-AG/Sesame-AG/graphs/contributors)
+- CI 新增 `customizations/apply.sh` 自定义改动脚本
 
+---
+
+## 附：补丁机制说明
+
+### 约定：每次构建都要留痕
+
+1. **README 更新日志**：每次构建（含上游同步、自定义改动、回退）都必须在本文件按现有模板新增一条记录，格式为：
+
+   ```
+   ## YYYY-MM-DD
+
+   ### `vX.Y.Z-YYYYMMDD-<短哈希>` · HH:MM 构建
+
+   - 核心改动 1
+   - 核心改动 2
+   ```
+
+   日期段落按时间**倒序**排列，同一天多次构建写在同一个日期段落下。只写**核心重点**，不罗列全部提交。
+
+2. **构建日志体现核心功能**：`customizations/build-highlights.md` 维护当前版本的核心自定义功能清单，`build-sesame-ag.yml` 在生成 Release 说明时自动追加为「✨ 本次构建核心重点功能」段落。**功能有增删时同步更新该文件**，确保每次构建的 Release 页面都能直接看出本版本提供了哪些能力。
+
+### 铁律：自定义改动一律走 `customizations/`，禁止直接改源码
+
+- **所有**自定义改动写入 `customizations/`，由 `apply.sh` 在构建时打补丁；**不要**直接提交 `app/src/main/java/` 下的改动。
+- 原因：`build-sesame-ag.yml` 使用 `git merge upstream/dev -X theirs` 同步上游，直接修改源码会在冲突时被上游覆盖，改动会丢失。
+- 教训：曾把打完补丁的源码直接提交进仓库，`sync-upstream` 还原后 `apply.sh` 再次插入，导致 `ApplicationHook` / `AntForest` 等出现**重复定义**（`Conflicting overloads`）编译失败。源码树必须保持上游原样。
+
+### 补丁分类
+
+| 类型 | 处理方式 | 位置 |
+|------|----------|------|
+| 新增文件 | 构建时 `cp` 落盘 | `customizations/captcha/`、`customizations/forestread/` |
+| 修改型文件 | `apply.sh` 锚点替换 | `Log` / `Toast` / `TimeUtil` / `BaseModel` / `ApplicationHook` / `SmartSchedulerManager` |
+
+⚠️ **注意**：修改源码后运行 `apply.sh` 前，必须先执行 `git restore app/src/main/java/`，否则一次性锚点会因已被替换而报「锚点未找到」。
