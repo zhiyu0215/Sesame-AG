@@ -235,7 +235,40 @@ class AriverRpcBridge : RpcBridge {
                 .reLoginByBroadcast()
         }
 
-        logNullResponse(rpcEntity, reason, count)
+        // 【优化】先检查 reason 是否包含验证类关键词（滑块/验证码/人气太旺等），
+        // 如果是，一律按“验证类风控”处理，确保日志输出且标记清晰；否则按原有硬阻塞/默认逻辑。
+        // 定义本地验证关键词列表（与 RpcOfflineRisk 中保持一致，避免跨模块私有依赖）
+        private val verificationKeywords = listOf(
+            "需要验证", "需要驗證", "進行驗證", "进行验证",
+            "保障你的正常存取", "保障你的正常访问",
+            "滑块", "滑塊", "验证码", "驗證碼", "captcha",
+            "人气太旺", "流量过大"
+        )
+        private val recoverableVerificationKeywords = verificationKeywords
+        val loggedReason = when (reason) {
+            is String -> {
+                if (isVerification) {
+                    // 验证类风控（滑块/验证码/人气太旺等）：明确标记为“验证”，确保日志不被过滤，并附带模块信息
+                    val facade = rpcEntity.facadeName ?: "unknown"
+                    "验证类风控 | 原因: $reason | 模块:$facade"
+                } else {
+                    val code = reason.split("/").firstOrNull { it.startsWith("硬阻塞:") }?.replace("硬阻塞:", "").trim() ?: ""
+                    val isHardBlock = code in setOf("1009") || reason.contains("访问受限")
+                    if (isHardBlock) {
+                        // 硬阻塞：保留原有格式，额外记录 facadeName 与 appName 作为业务标识
+                        val facade = rpcEntity.facadeName ?: "unknown"
+                        val app = rpcEntity.appName ?: "unknown"
+                        "硬阻塞: $code/$message | 模块:$facade | app:$app"
+                    } else {
+                        // 其他：保持原样
+                        reason
+                    }
+                }
+            }
+            else -> reason
+        }
+
+        logNullResponse(rpcEntity, loggedReason, count)
         return null
     }
 
@@ -816,11 +849,19 @@ class AriverRpcBridge : RpcBridge {
         count: Int,
     ) {
         val methodName = rpcEntity?.requestMethod ?: "unknown"
+        val facadeName = rpcEntity?.facadeName ?: "unknown"
         val now = System.currentTimeMillis()
         val last = lastNullResponseLogAtMs[methodName]
         if (last == null || now - last >= nullResponseLogIntervalMs) {
             lastNullResponseLogAtMs[methodName] = now
-            Log.error(TAG, "RPC返回null | 方法: $methodName | 原因: $reason | 重试: $count")
+            // 【优化】日志格式升级：同时输出 RPC 方法名与业务模块(facadeName)，便于定位具体功能
+            val logPrefix = when {
+                reason.startsWith("硬阻塞:") -> "硬阻塞拦截"
+                reason.startsWith("验证类风控") -> "验证/风控拦截"
+                else -> "RPC返回null"
+            }
+            val detail = "方法: $methodName | 模块: $facadeName | 原因: $reason | 重试: $count"
+            Log.error(TAG, "$logPrefix | $detail")
         }
     }
 

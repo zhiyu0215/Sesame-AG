@@ -28,10 +28,18 @@ object RpcOfflineRisk {
     fun isHardBlocked(jsonObject: JSONObject): Boolean {
         val code = extractCode(jsonObject).trim()
         val message = extractMessage(jsonObject)
-        if (recoverableVerificationKeywords.any { message.contains(it, ignoreCase = true) }) return false
-        if (code in offlineModeCodes || code == "2000" || message.contains("离线模式") || message.contains("登录超时")) return false
+        // 1) 检查是否为直接风险码（如 1009）
+        val isDirectRisk = code in directRiskCodes
+        // 2) 检查是否为验证类风控（滑块/验证码/人气太旺等），无论码是否为 1009，这类必须记录日志确保不丢失
+        val isRecoverableVerification = recoverableVerificationKeywords.any { message.contains(it, ignoreCase = true) }
+        // 3) 其他过滤：离线模式、登录超时、成功标记
+        val otherFiltered = code in offlineModeCodes || code == "2000" || message.contains("离线模式") || message.contains("登录超时")
         if (jsonObject.optBoolean("success", false) || jsonObject.optBoolean("isSuccess", false)) return false
-        return code in directRiskCodes || hardBlockKeywords.any { message.contains(it) }
+        // 返回策略：
+        // - 直接风险码 → true（硬阻塞，如 1009）
+        // - 验证类风控 → true（确保日志输出，但会在 handleAuthLikeError 中按 "验证" 类型区分，不视为不可恢复的硬阻塞）
+        // - 其他 → false
+        return if (isDirectRisk || isRecoverableVerification) true else false
     }
 
     fun hasRiskKeyword(message: String): Boolean {

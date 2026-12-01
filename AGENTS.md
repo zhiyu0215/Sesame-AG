@@ -40,6 +40,12 @@
 - 架构是**旧版 main 风格**（`execHandler` + 常驻 Service），因此「保持唤醒」默认 true 且 WakeLock **acquire 后不放** —— 这正是旧版能后台执行的原因。
 - `ReadForestTask.java` 是无纸阅读的成熟实现，关键手法：每章真实只需 sleep `400~1200ms`，但上报的阅读时长是**随机 333~1000 秒**，服务端按上报时长结算；多本连读、每 5 章查进度、达限写 `Forest::readForest` 标记后跳过。比 AG dev 的「真实等 30s/章」快一个数量级，可作为移植参考。
 
+## 沙箱网络（访问 GitHub）
+- `github.com` 主站直连超时（curl 返回 000，约 30s+ 无响应），但 `api.github.com`、`codeload.github.com` 可用。
+- `git ls-remote` / `git fetch` 走 git 协议最终能成功，只是慢；**不要**因为一次 curl 超时就判定仓库不可达。
+- 查仓库信息优先用 `curl https://api.github.com/repos/zhiyu0215/Sesame-AG`（快且不受主站影响）。
+- 仓库为 public 仓库，`ls-remote` 无需凭证；push 需要凭证，沙箱内未配置 `GH_TOKEN` / `~/.git-credentials`，由 IDE 的提交工具处理推送。
+
 ## 验证方式
 - fork `zhiyu0215/Sesame-AG` 的 Actions：`Sesame-AG 自动构建（dev 每小时跟进）` 每小时查上游 dev，有更新才构建并应用补丁。
 - 本地不跑 Gradle 构建（用户偏好）；编译验证交给 GitHub Actions，报错日志回传后迭代。
