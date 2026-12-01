@@ -61,21 +61,15 @@ fi
 python3 - <<'PYEOF'
 import sys
 
-def patch(path, replacements, optional=False):
+def patch(path, replacements):
     try:
         with open(path, 'r', encoding='utf-8') as f:
             text = f.read()
     except FileNotFoundError:
-        if optional:
-            print(f"⚠️ 文件不存在，跳过: {path}")
-            return
         print(f"❌ 文件不存在，无法打补丁: {path}", file=sys.stderr)
         sys.exit(1)
     for old, new in replacements:
         if old not in text:
-            if optional:
-                print(f"⚠️ 锚点已匹配或缺失，跳过: {path} ({old[:60]!r})")
-                continue
             print(f"❌ 锚点未找到 in {path}: {old[:80]!r}", file=sys.stderr)
             sys.exit(1)
         text = text.replace(old, new, 1)
@@ -155,7 +149,11 @@ patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
 
         val stayAwake: BooleanModelField =''',
     ),
-], optional=True)
+    (
+        '            BooleanModelField("stayAwake", "保持唤醒", false).withDesc(',
+        '            BooleanModelField("stayAwake", "保持唤醒", true).withDesc(',
+    ),
+])
 
 # ---- SmartSchedulerManager.kt：保持唤醒开启时，等待期间也持锁，避免后台进程被冻结 ----
 patch('app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartSchedulerManager.kt', [
@@ -182,7 +180,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartScheduler
                     Log.record(TAG, "▶️ 开始执行: [$taskName] | ID:$taskId")
                     // 调度回调不触碰 UI，保持在后台调度执行，避免占用宿主主线程造成 ANR。''',
     ),
-], optional=True)
+])
 
 # ---- ApplicationHook.kt：import + 常量 + 暴露 XposedInterface + 安装方法 + 调用 ----
 feature_hooks_block = '''    // --- 验证码/滑块 Hook 安装 ---
@@ -321,7 +319,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/LogCatalog.kt', [
         '        visibleInViewer = true,\n'
         '    );',
     ),
-], optional=True)
+])
 
 # ---- Log.kt：抓取最近业务活动 + 新增 risk() 写入风控通道 ----
 patch('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt', [
@@ -349,7 +347,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt', [
         '        risk(formatTaggedMessage(tag, msg))\n'
         '    }',
     ),
-], optional=True)
+])
 
 # ---- RpcOfflineRisk.kt：命中风控/验证时写「风控日志」 ----
 patch('app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt', [
@@ -365,7 +363,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt', [
         '        RiskControlMonitor.reportRisk(source, code, message)\n'
         '        if (!ApplicationHookConstants.isOffline()) {',
     ),
-], optional=True)
+])
 
 # ---- RequestManager.kt：任何 RPC 响应命中风控/验证都写「风控日志」（覆盖余额宝/提现/游戏中心等） ----
 patch('app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt', [
@@ -388,70 +386,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt', [
         'import io.github.aoguai.sesameag.util.RiskControlMonitor\n'
         'import io.github.aoguai.sesameag.util.RpcOfflineRisk',
     ),
-], optional=True)
-
-# ---- AntForest.kt：蚂蚁森林「您暂时无法使用蚂蚁森林，请X天后再试」受限检测（GR v2.0.1 第6条） ----
-patch('app/src/main/java/io/github/aoguai/sesameag/task/antForest/AntForest.kt', [
-    (
-        '    private val rebornScanLimitReached = AtomicBoolean(false)\n    private var tryCountInt: Int? = null',
-        '''    /** 蚂蚁森林账号受限提示文案（"您暂时无法使用蚂蚁森林，请X天后再试…"）。 */
-    private val FOREST_RESTRICT_NOTICE = "暂时无法使用蚂蚁森林"
-
-    /** 当日出现账号受限的标识，出现后当天不再尝试好友浇水和收取好友/PK能量。 */
-    private val FOREST_RESTRICT_FLAG = "AntForest::restricted"
-
-    /** 账号受限原文的缓存键，跳过日志里带上服务端原文（含具体天数）。 */
-    private val FOREST_RESTRICT_TIP_KEY = "ForestRestrictTip"
-
-    /** 未记录到服务端原文时使用的提示文案。 */
-    private val FOREST_RESTRICT_DEFAULT_TIP =
-        "您暂时无法使用蚂蚁森林，请4天后再试，同时遵守《蚂蚁森林用户使用须知》"
-
-    /** 账号受限提示原文，用于在跳过日志中告诉用户原因和天数。 */
-    private fun forestRestrictTip(): String {
-        val tip = RuntimeInfo.getInstance().getString(FOREST_RESTRICT_TIP_KEY)
-        return if (tip.isEmpty()) FOREST_RESTRICT_DEFAULT_TIP else tip
-    }
-
-    /** 当天是否已出现账号受限。 */
-    private fun isForestRestricted(): Boolean = Status.hasFlagToday(FOREST_RESTRICT_FLAG)
-
-    /**
-     * 从浇水/收取能量的返回文案中识别账号限制，并打上当天标识；
-     * 当天只提示一次。
-     */
-    private fun checkForestRestrict(resultDesc: String?) {
-        if (resultDesc.isNullOrBlank() || !resultDesc.contains(FOREST_RESTRICT_NOTICE)) return
-        if (isForestRestricted()) return
-        Log.record("蚂蚁森林🚫$resultDesc，今日不再进行好友浇水和收取好友/PK能量（组队/真爱合种除外）")
-        RuntimeInfo.getInstance().put(FOREST_RESTRICT_TIP_KEY, resultDesc)
-        Status.setFlagToday(FOREST_RESTRICT_FLAG)
-    }
-
-    private val rebornScanLimitReached = AtomicBoolean(false)
-    private var tryCountInt: Int? = null''',
-    ),
-    (
-        '    private fun collectWater(wateringBubble: JSONObject) {\n        try {\n            val friendId = wateringBubble.optString("userId")',
-        '    private fun collectWater(wateringBubble: JSONObject) {\n        try {\n            if (isForestRestricted()) {\n                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过收取浇水能量")\n                return\n            }\n            val friendId = wateringBubble.optString("userId")',
-    ),
-    (
-        '    private fun collectReturnEnergy(wateringBubble: JSONObject) {\n        try {\n            val friendId = wateringBubble.getString("userId")',
-        '    private fun collectReturnEnergy(wateringBubble: JSONObject) {\n        try {\n            if (isForestRestricted()) {\n                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过收取复活回赠能量")\n                return\n            }\n            val friendId = wateringBubble.getString("userId")',
-    ),
-    (
-        '                Log.forest(successMessage + "失败:" + joEnergy.optString("resultDesc"))\n                Log.forest(response)\n                return null',
-        '                val resultDesc = joEnergy.optString("resultDesc")\n                Log.forest(successMessage + "失败:" + resultDesc)\n                Log.forest(response)\n                checkForestRestrict(resultDesc)\n                return null',
-    ),
-    (
-        '            if (usingUserProps.length() == 0) return\n\n            for (i in 0..<usingUserProps.length()) {',
-        '            if (usingUserProps.length() == 0) return\n\n            if (isForestRestricted()) {\n                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过收取炸弹卡能量")\n                return\n            }\n\n            for (i in 0..<usingUserProps.length()) {',
-    ),
-    (
-        '                Log.forest("waterFriends: 浇水总开关关闭，跳过好友浇水")\n                return\n            }\n            val taskUid = UserMap.currentUid',
-        '                Log.forest("waterFriends: 浇水总开关关闭，跳过好友浇水")\n                return\n            }\n            if (isForestRestricted()) {\n                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过好友浇水")\n                return\n            }\n            val taskUid = UserMap.currentUid',
-    ),
-], optional=True)
+])
 
 print("=== 自定义改动应用完成 ===")
 PYEOF
