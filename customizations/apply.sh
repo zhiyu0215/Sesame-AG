@@ -351,6 +351,17 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt', [
 
 # ---- RpcOfflineRisk.kt：命中风控/验证时写「风控日志」 ----
 patch('app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt', [
+    # 1) 关键词总表补齐：滑块/拼图/「人气太旺啦」等必须进入 riskKeywords，
+    #    否则 isOfflineRisk 不命中 → reportRisk 从不触发 → 风控日志只剩 1009 硬阻塞。
+    (
+        '    private val riskKeywords = verificationKeywords + hardBlockKeywords + listOf("访问异常", "訪問異常")',
+        '    private val riskKeywords =\n'
+        '        verificationKeywords + hardBlockKeywords +\n'
+        '            listOf("访问异常", "訪問異常", "拼图", "拼圖") +\n'
+        '            listOf("滑块", "滑塊", "验证码", "驗證碼", "captcha",\n'
+        '                 "人气太旺", "人氣太旺", "太火爆", "流量过大", "流量過大", "人数过多", "人數過多")',
+    ),
+    # 2) 上报入口：无论是否已处于离线态都记录一次，并带上具体 RPC 方法名。
     (
         '        if (!isOfflineRisk(code, message)) {\n'
         '            return false\n'
@@ -380,6 +391,32 @@ patch('app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt', [
         '                }\n'
         '            }\n'
         '            if (response != null && (RpcDailyCircuit.isStopResponse(response) || RpcOfflineRisk.isHardBlocked(response))) {',
+    ),
+    (
+        'import io.github.aoguai.sesameag.util.RpcOfflineRisk',
+        'import io.github.aoguai.sesameag.util.RiskControlMonitor\n'
+        'import io.github.aoguai.sesameag.util.RpcOfflineRisk',
+    ),
+])
+
+# ---- AriverRpcBridge.kt：1009「人气太旺啦」等硬阻塞也要写「风控日志」（带模块+功能） ----
+patch('app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt', [
+    (
+        '                    val rawResponse = JSONObject(rpcEntity.responseString.orEmpty())\n'
+        '                    rpcEntity.settingsRefresh?.observeResponse(rawResponse)\n'
+        '                    if (RpcOfflineRisk.isHardBlocked(rawResponse)) {',
+        '                    val rawResponse = JSONObject(rpcEntity.responseString.orEmpty())\n'
+        '                    rpcEntity.settingsRefresh?.observeResponse(rawResponse)\n'
+        '                    // 风控日志：硬阻塞（1009「人气太旺啦」等）也按「模块+功能+接口」归档，\n'
+        '                    // 避免只留下一条「硬阻塞: 1009」而看不出是哪个功能触发的。\n'
+        '                    run {\n'
+        '                        val rc = RpcOfflineRisk.extractCode(rawResponse)\n'
+        '                        val rm = RpcOfflineRisk.extractMessage(rawResponse)\n'
+        '                        if (RpcOfflineRisk.isOfflineRisk(rc, rm)) {\n'
+        '                            RiskControlMonitor.reportRisk(requestMethod, rc, rm)\n'
+        '                        }\n'
+        '                    }\n'
+        '                    if (RpcOfflineRisk.isHardBlocked(rawResponse)) {',
     ),
     (
         'import io.github.aoguai.sesameag.util.RpcOfflineRisk',

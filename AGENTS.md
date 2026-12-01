@@ -28,10 +28,14 @@
   - 三级定位（粒度由粗到细）：**模块**＝RPC 来源在 `LogCatalog` 别名表反查，查不到回落「最近一次业务日志所属模块」；**功能**＝最近一步业务日志的可读文案（如「游戏中心🎮[赚现金提现]…」）；**调用**＝调用栈回溯到的业务代码位置（类.方法，如 `AntMemberYebExpGoldWorkflow.query`）；**接口**＝触发风控的具体 RPC 方法名。
   - 「最近一次业务活动」由 `Log.write()` 调用 `noteActivity()` 采集（LOG/RISK/CAPTURE 通道跳过，防自我覆盖）。
 - 上报入口（apply.sh 锚点补丁）：
-  1. `RpcOfflineRisk.enterOfflineIfNeeded`：所有 checkRes 风控响应都会经过，`code=1009`/含「人气太旺」→ 限流类；含验证关键词 → 验证码类。
-  2. `RequestManager.kt`：**所有**经 RequestManager 的 RPC（含余额宝/提现/游戏中心等不走 checkRes 的接口）命中风控/验证时留痕，并带具体方法与调用位置。
-  3. `PuzzleCaptchaSolver.analyze`（识别到拼图滑块时）＋ `currentSource` 字段（验证弹窗/XRiver页面/H5风险页）。
-  4. `BaseCaptchaHandler`（发现「向右滑动验证/拖动滑块」文本时）。
+  1. `RpcOfflineRisk.enterOfflineIfNeeded`：所有 checkRes 风控响应都会经过，命中即 `reportRisk`。
+  2. `RpcOfflineRisk.riskKeywords`：**必须**同时包含验证码类（滑块/拼图/验证码）与限流类（人气太旺/人数过多/太火爆/流量过大/请求太频繁，含繁体）。`isOfflineRisk` 靠它判定，缺关键词会导致该风控被静默丢弃——曾因此只有 1009 硬阻塞进日志。
+  3. `RequestManager.kt`：**所有**经 RequestManager 的 RPC（含余额宝/提现/游戏中心等不走 checkRes 的接口）命中风控/验证时留痕，并带具体方法与调用位置。
+  4. `AriverRpcBridge.kt`：`isHardBlocked` 分支前先 `reportRisk(requestMethod, code, message)`，保证 1009「人气太旺啦」也带模块/功能/接口，而不只是一条「硬阻塞: 1009」。
+  5. `PuzzleCaptchaSolver.analyze`（识别到拼图滑块时）＋ `currentSource` 字段（验证弹窗/XRiver页面/H5风险页）。
+  6. `BaseCaptchaHandler`（发现「向右滑动验证/拖动滑块」文本时）。
+- 模块判定 `moduleOf`：类名别名反查 → **RPC 域名映射**（`rpcDomainModules`，如 `alipay.antmember.*`→会员）→ 调用栈类名 → 最近业务日志模块。RPC 方法名用类名别名查不到，故必须有域名映射，否则「人气太旺啦」模块显示「未知模块」。
+- 语义约定：`isHardBlocked` 只认 1009 等直接风险码和「访问受限」类硬阻塞；纯验证/限流文案算可恢复，返回 false（不触发离线拦截），但仍由 `isOfflineRisk` 命中并写风控日志。
 - 兜底：业务日志正文直接命中限流关键词时，`noteActivity` 会补记一条（同文案 30s 节流）。
 - 改源码 + 跑 apply.sh 前**必须先 `git restore app/src/main/java/`**，否则 stayAwake 等一次性锚点会因已替换而报「锚点未找到」。
 

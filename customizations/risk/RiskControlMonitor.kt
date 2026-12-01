@@ -28,10 +28,14 @@ object RiskControlMonitor {
     /** 服务端限流类提示：典型的 1009「人气太旺啦」 */
     private val rateLimitKeywords = listOf(
         "人气太旺",
+        "人氣太旺",
         "人数过多",
+        "人數過多",
         "太火爆",
         "流量过大",
+        "流量過大",
         "请求太频繁",
+        "請求太頻繁",
     )
 
     /** 验证码类提示 */
@@ -42,6 +46,8 @@ object RiskControlMonitor {
         "進行驗證",
         "滑块",
         "滑塊",
+        "拼图",
+        "拼圖",
         "验证码",
         "驗證碼",
         "captcha",
@@ -155,8 +161,33 @@ object RiskControlMonitor {
     }
 
     /**
+     * RPC 方法名 → 模块域。RPC 形如 `alipay.antmember.xxx` / `alipay.antfarm.xxx`，
+     * 无法用类名别名反查，必须按域名单独映射，否则「人气太旺啦」只能落到「未知模块」。
+     */
+    private val rpcDomainModules = listOf(
+        "antmember" to LogModuleDomain.MEMBER,
+        "antmerchant" to LogModuleDomain.MEMBER,
+        "antforest" to LogModuleDomain.FOREST,
+        "antcooperate" to LogModuleDomain.FOREST,
+        "antfarm" to LogModuleDomain.FARM,
+        "antorchard" to LogModuleDomain.ORCHARD,
+        "antocean" to LogModuleDomain.OCEAN,
+        "antdodo" to LogModuleDomain.DODO,
+        "antstall" to LogModuleDomain.STALL,
+        "antsports" to LogModuleDomain.SPORTS,
+        "antgame" to LogModuleDomain.MEMBER,
+        "gamecenter" to LogModuleDomain.MEMBER,
+        "youth" to LogModuleDomain.YOUTH_PRIVILEGE,
+        "mybank" to LogModuleDomain.MYBANK,
+        "greenfinance" to LogModuleDomain.GREEN_FINANCE,
+        "sesamecredit" to LogModuleDomain.SESAME_CREDIT,
+        "antpatrol" to LogModuleDomain.FOREST_PATROL,
+        "goldenbean" to LogModuleDomain.GOLDEN_BEAN,
+    )
+
+    /**
      * 模块名：优先用 RPC 来源（如 AntOrchard.grownRecords）反查日志目录里的模块归属，
-     * 其次用调用栈里的类名反查，最后回落到「最近一次业务日志所属模块」。
+     * 其次按 RPC 方法名的域名映射，再用调用栈里的类名反查，最后回落到「最近一次业务日志所属模块」。
      */
     private fun moduleOf(source: String?): String {
         val raw = source?.trim().orEmpty()
@@ -164,6 +195,7 @@ object RiskControlMonitor {
             val head = raw.substringBefore('.').trim()
             val channel = LogCatalog.findBySourceTagAlias(raw) ?: LogCatalog.findBySourceTagAlias(head)
             if (channel != null) return channel.moduleDomain.displayName
+            moduleOfRpc(raw)?.let { return it.displayName }
         }
         val caller = callerFeature()
         if (caller.isNotEmpty()) {
@@ -171,6 +203,12 @@ object RiskControlMonitor {
             LogCatalog.findBySourceTagAlias(callerHead)?.let { return it.moduleDomain.displayName }
         }
         return lastModule.ifBlank { "未知模块" }
+    }
+
+    /** 按 RPC 方法名里的业务域名判断模块。 */
+    private fun moduleOfRpc(rpc: String): LogModuleDomain? {
+        val lower = rpc.lowercase()
+        return rpcDomainModules.firstOrNull { (key, _) -> lower.contains(key) }?.second
     }
 
     /**
