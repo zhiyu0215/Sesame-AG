@@ -263,9 +263,17 @@ jobs:
             done
           fi
 
+          # 本次构建核心重点功能（取自 customizations/build-highlights.md）
+          if [ -f customizations/build-highlights.md ]; then
+            echo "" >> release-body.md
+            echo "## ✨ 本次构建核心重点功能" >> release-body.md
+            echo "" >> release-body.md
+            cat customizations/build-highlights.md >> release-body.md
+          fi
+
           cat >> release-body.md << 'BODY_EOF'
 
-          ## 📱 下载说明
+## 📱 下载说明
           | 架构版本 | 适用设备 |
           |--------|----------|
           | `arm64-v8a` | ✅ 仅提供 64 位 ARM 架构版本，适用于绝大多数新款安卓手机 |
