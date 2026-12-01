@@ -62,7 +62,13 @@
 
 ## 附：补丁机制说明
 
-`build-sesame-ag.yml` 使用 `git merge upstream/dev -X theirs` 同步上游，**直接修改源码会在冲突时被上游覆盖**，因此所有自定义改动只能以构建时补丁形式维护：
+### 铁律：自定义改动一律走 `customizations/`，禁止直接改源码
+
+- **所有**自定义改动写入 `customizations/`，由 `apply.sh` 在构建时打补丁；**不要**直接提交 `app/src/main/java/` 下的改动。
+- 原因：`build-sesame-ag.yml` 使用 `git merge upstream/dev -X theirs` 同步上游，直接修改源码会在冲突时被上游覆盖，改动会丢失。
+- 教训：曾把打完补丁的源码直接提交进仓库，`sync-upstream` 还原后 `apply.sh` 再次插入，导致 `ApplicationHook` / `AntForest` 等出现**重复定义**（`Conflicting overloads`）编译失败。源码树必须保持上游原样。
+
+### 补丁分类
 
 | 类型 | 处理方式 | 位置 |
 |------|----------|------|
