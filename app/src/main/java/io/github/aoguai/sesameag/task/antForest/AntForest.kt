@@ -227,74 +227,6 @@ class AntForest : ModelTask(), EnergyCollectCallback {
 
     private var selfId: String? = null
 
-    /** 蚂蚁森林账号受限提示文案（"您暂时无法使用蚂蚁森林，请X天后再试…"）。 */
-    private val FOREST_RESTRICT_NOTICE = "暂时无法使用蚂蚁森林"
-
-    /** 当日出现账号受限的标识，出现后当天不再尝试好友浇水和收取好友/PK能量。 */
-    private val FOREST_RESTRICT_FLAG = "AntForest::restricted"
-
-    /** 账号受限原文的缓存键，跳过日志里带上服务端原文（含具体天数）。 */
-    private val FOREST_RESTRICT_TIP_KEY = "ForestRestrictTip"
-
-    /** 未记录到服务端原文时使用的提示文案。 */
-    private val FOREST_RESTRICT_DEFAULT_TIP =
-        "您暂时无法使用蚂蚁森林，请4天后再试，同时遵守《蚂蚁森林用户使用须知》"
-
-    /** 账号受限提示原文，用于在跳过日志中告诉用户原因和天数。 */
-    private fun forestRestrictTip(): String {
-        val tip = RuntimeInfo.getInstance().getString(FOREST_RESTRICT_TIP_KEY)
-        return if (tip.isEmpty()) FOREST_RESTRICT_DEFAULT_TIP else tip
-    }
-
-    /** 当天是否已出现账号受限。 */
-    private fun isForestRestricted(): Boolean = Status.hasFlagToday(FOREST_RESTRICT_FLAG)
-
-    /**
-     * 从浇水/收取能量的返回文案中识别账号限制，并打上当天标识；
-     * 当天只提示一次。
-     */
-    private fun checkForestRestrict(resultDesc: String?) {
-        if (resultDesc.isNullOrBlank() || !resultDesc.contains(FOREST_RESTRICT_NOTICE)) return
-        if (isForestRestricted()) return
-        Log.record("蚂蚁森林🚫$resultDesc，今日不再进行好友浇水和收取好友/PK能量（组队/真爱合种除外）")
-        RuntimeInfo.getInstance().put(FOREST_RESTRICT_TIP_KEY, resultDesc)
-        Status.setFlagToday(FOREST_RESTRICT_FLAG)
-    }
-
-    /** 蚂蚁森林账号受限提示文案（"您暂时无法使用蚂蚁森林，请X天后再试…"）。 */
-    private val FOREST_RESTRICT_NOTICE = "暂时无法使用蚂蚁森林"
-
-    /** 当日出现账号受限的标识，出现后当天不再尝试好友浇水和收取好友/PK能量。 */
-    private val FOREST_RESTRICT_FLAG = "AntForest::restricted"
-
-    /** 账号受限原文的缓存键，跳过日志里带上服务端原文（含具体天数）。 */
-    private val FOREST_RESTRICT_TIP_KEY = "ForestRestrictTip"
-
-    /** 未记录到服务端原文时使用的提示文案。 */
-    private val FOREST_RESTRICT_DEFAULT_TIP =
-        "您暂时无法使用蚂蚁森林，请4天后再试，同时遵守《蚂蚁森林用户使用须知》"
-
-    /** 账号受限提示原文，用于在跳过日志中告诉用户原因和天数。 */
-    private fun forestRestrictTip(): String {
-        val tip = RuntimeInfo.getInstance().getString(FOREST_RESTRICT_TIP_KEY)
-        return if (tip.isEmpty()) FOREST_RESTRICT_DEFAULT_TIP else tip
-    }
-
-    /** 当天是否已出现账号受限。 */
-    private fun isForestRestricted(): Boolean = Status.hasFlagToday(FOREST_RESTRICT_FLAG)
-
-    /**
-     * 从浇水/收取能量的返回文案中识别账号限制，并打上当天标识；
-     * 当天只提示一次。
-     */
-    private fun checkForestRestrict(resultDesc: String?) {
-        if (resultDesc.isNullOrBlank() || !resultDesc.contains(FOREST_RESTRICT_NOTICE)) return
-        if (isForestRestricted()) return
-        Log.record("蚂蚁森林🚫$resultDesc，今日不再进行好友浇水和收取好友/PK能量（组队/真爱合种除外）")
-        RuntimeInfo.getInstance().put(FOREST_RESTRICT_TIP_KEY, resultDesc)
-        Status.setFlagToday(FOREST_RESTRICT_FLAG)
-    }
-
     private val rebornScanLimitReached = AtomicBoolean(false)
     private var tryCountInt: Int? = null
     private var retryIntervalInt: Int? = null
@@ -1418,10 +1350,6 @@ class AntForest : ModelTask(), EnergyCollectCallback {
 
     private fun collectWater(wateringBubble: JSONObject) {
         try {
-            if (isForestRestricted()) {
-                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过收取浇水能量")
-                return
-            }
             val friendId = wateringBubble.optString("userId")
             val id = wateringBubble.getLong("id")
             val uid = selfId ?: return
@@ -1448,10 +1376,6 @@ class AntForest : ModelTask(), EnergyCollectCallback {
 
     private fun collectReturnEnergy(wateringBubble: JSONObject) {
         try {
-            if (isForestRestricted()) {
-                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过收取复活回赠能量")
-                return
-            }
             val friendId = wateringBubble.getString("userId")
             val id = wateringBubble.getLong("id")
             val uid = selfId ?: return
@@ -1477,10 +1401,8 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         try {
             val joEnergy = JSONObject(response)
             if (!ResChecker.checkRes(TAG, "收集能量失败:", joEnergy)) {
-                val resultDesc = joEnergy.optString("resultDesc")
-                Log.forest(successMessage + "失败:" + resultDesc)
+                Log.forest(successMessage + "失败:" + joEnergy.optString("resultDesc"))
                 Log.forest(response)
-                checkForestRestrict(resultDesc)
                 return null
             }
 
@@ -1567,11 +1489,6 @@ class AntForest : ModelTask(), EnergyCollectCallback {
 
             if (usingUserProps.length() == 0) return
 
-            if (isForestRestricted()) {
-                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过收取炸弹卡能量")
-                return
-            }
-
             for (i in 0..<usingUserProps.length()) {
                 val jo = usingUserProps.getJSONObject(i)
                 // 筛选能量炸弹卡
@@ -1629,10 +1546,6 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         try {
             if (!isForestWateringEnabled()) {
                 Log.forest("waterFriends: 浇水总开关关闭，跳过好友浇水")
-                return
-            }
-            if (isForestRestricted()) {
-                Log.forest("蚂蚁森林🚫" + forestRestrictTip() + "，跳过好友浇水")
                 return
             }
             val taskUid = UserMap.currentUid

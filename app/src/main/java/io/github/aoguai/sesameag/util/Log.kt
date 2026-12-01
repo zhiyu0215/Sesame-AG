@@ -162,7 +162,6 @@ object Log {
 
 
     private fun write(channel: LogChannel, severity: Severity, msg: String, type: Int = 1) {
-        RiskControlMonitor.noteActivity(channel, msg)
         if (channel.mirrorToRecord && type == 1) {
             val recordMsg = recordMessageForChannel(channel, msg)
             logRaw(LogChannel.RECORD, Severity.INFO, recordMsg)
@@ -172,28 +171,6 @@ object Log {
 
     private fun business(channel: LogChannel, msg: String, type: Int = 1) {
         write(channel, Severity.INFO, msg, type)
-    }
-
-    /** 风控日志：独立通道，不与业务日志掺杂 */
-    @JvmStatic
-    fun risk(msg: String) {
-        write(LogChannel.RISK_CONTROL, Severity.INFO, msg)
-    }
-
-    @JvmStatic
-    fun risk(tag: String, msg: String) {
-        risk(formatTaggedMessage(tag, msg))
-    }
-
-    /** 风控日志：独立通道，不与业务日志掺杂 */
-    @JvmStatic
-    fun risk(msg: String) {
-        write(LogChannel.RISK_CONTROL, Severity.INFO, msg)
-    }
-
-    @JvmStatic
-    fun risk(tag: String, msg: String) {
-        risk(formatTaggedMessage(tag, msg))
     }
 
     @JvmStatic
@@ -217,8 +194,6 @@ object Log {
     }
 
     @JvmStatic
-    @JvmOverloads
-    @JvmOverloads
     fun record(msg: String, type: Int = 1) {
         val taggedMessage = extractTaggedModuleMessage(msg)
         if (taggedMessage != null) {
@@ -233,8 +208,6 @@ object Log {
     }
 
     @JvmStatic
-    @JvmOverloads
-    @JvmOverloads
     fun record(tag: String, msg: String, type: Int = 1) {
         record(formatTaggedMessage(tag, msg), type)
     }
@@ -399,8 +372,6 @@ object Log {
     }
 
     @JvmStatic
-    @JvmOverloads
-    @JvmOverloads
     fun e(tag: String, msg: String, th: Throwable? = null) {
         val finalMsg = if (th == null) {
             formatTaggedMessage(tag, msg)
