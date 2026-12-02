@@ -195,10 +195,6 @@ object Log {
 
     @JvmStatic
     @JvmOverloads
-    @JvmOverloads
-    @JvmOverloads
-    @JvmOverloads
-    @JvmOverloads
     fun record(msg: String, type: Int = 1) {
         val taggedMessage = extractTaggedModuleMessage(msg)
         if (taggedMessage != null) {
@@ -213,10 +209,6 @@ object Log {
     }
 
     @JvmStatic
-    @JvmOverloads
-    @JvmOverloads
-    @JvmOverloads
-    @JvmOverloads
     @JvmOverloads
     fun record(tag: String, msg: String, type: Int = 1) {
         record(formatTaggedMessage(tag, msg), type)
@@ -396,10 +388,6 @@ object Log {
     }
 
     @JvmStatic
-    @JvmOverloads
-    @JvmOverloads
-    @JvmOverloads
-    @JvmOverloads
     @JvmOverloads
     fun e(tag: String, msg: String, th: Throwable? = null) {
         val finalMsg = if (th == null) {

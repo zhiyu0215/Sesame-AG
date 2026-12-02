@@ -94,7 +94,7 @@ def patch_idempotent(path, marker, replacements):
     print(f"✅ 已应用补丁: {path}")
 
 # ---- Log.kt：给 e / record 加 @JvmOverloads，让 Java 少参调用可编译 ----
-patch('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt', [
+patch_idempotent('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt', '@JvmOverloads\n    fun record(msg: String, type: Int = 1)', [
     (
         '    fun e(tag: String, msg: String, th: Throwable? = null) {',
         '    @JvmOverloads\n    fun e(tag: String, msg: String, th: Throwable? = null) {',
@@ -110,7 +110,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt', [
 ])
 
 # ---- Toast.kt：给 show 加 @JvmStatic ----
-patch('app/src/main/java/io/github/aoguai/sesameag/hook/Toast.kt', [
+patch_idempotent('app/src/main/java/io/github/aoguai/sesameag/hook/Toast.kt', '@JvmStatic\n    fun show(message: String?, force: Boolean = false)', [
     (
         '    fun show(message: String?, force: Boolean = false) {',
         '    @JvmStatic\n    fun show(message: String?, force: Boolean = false) {',
@@ -118,7 +118,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/hook/Toast.kt', [
 ])
 
 # ---- TimeUtil.kt：新增 sleep（委托现有 sleepCompat） ----
-patch('app/src/main/java/io/github/aoguai/sesameag/util/TimeUtil.kt', [
+patch_idempotent('app/src/main/java/io/github/aoguai/sesameag/util/TimeUtil.kt', 'fun sleep(millis: Long)', [
     (
         '''    @JvmStatic
     fun sleepCompat(millis: Long) {

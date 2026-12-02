@@ -9,6 +9,12 @@
 
 ## 2026-12-02
 
+### `v0.2.8-20261202-risklog-fix` · 修复构建失败
+
+- **修复编译失败**：`apply.sh` 的 `Log.kt`/`Toast.kt`/`TimeUtil.kt` 补丁未做幂等，在已打补丁的源码上重复应用，导致 `@JvmStatic`/`@JvmOverloads` 重复（`This annotation is not repeatable`）与 `sleep` 重复定义（`Conflicting overloads`）
+- **补丁全部幂等化**：7 个修改型文件统一改用 `patch_idempotent`，重复执行打印「⏭ 跳过」
+- **清理源码树重复**：还原被多次应用污染的 `Log.kt`、`Toast.kt`、`TimeUtil.kt`
+
 ### `v0.2.8-20261202-risklog` · 风控日志
 
 - **新增「日志中心-技术排障-风控日志」**：独立 `risk` 通道，与业务/错误日志分离

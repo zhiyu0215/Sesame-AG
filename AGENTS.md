@@ -13,6 +13,7 @@
 - 所有风控命中统一调 `RiskLog.record(kind, source, handled, detail)`，不直接写 `Log.risk`；模块/功能上下文由 `TaskFlow` 执行期 `RiskLog.enterFlow(moduleName, flowName)` 注入。
 - “人气太旺啦”走 XLight 217/61002，不命中通用关键词判定，各模块必须在判定处显式调用 `RiskLog.record(RiskKind.AD_TRAFFIC, ...)`，否则会漏记。
 - `apply.sh` 的补丁已全部改为幂等（`patch_idempotent`）：源码树已应用过时打印「⏭ 跳过」，可重复执行。
+- **坑**：本仓库提交的是「已打补丁」的源码树，CI 仍会再跑一次 `apply.sh`。任何非幂等补丁都会叠加出重复 `@JvmStatic`/`@JvmOverloads`（`This annotation is not repeatable`）或重复函数（`Conflicting overloads`）导致构建失败。新增修改型补丁必须用 `patch_idempotent` + 唯一 marker，禁止用裸 `patch()`。
 
 ## 验证码迁移（自动验证/滑动/拼图）
 - 以 `customizations/` 补丁方式维护：`customizations/apply.sh` 在 GitHub Actions 构建前应用。
