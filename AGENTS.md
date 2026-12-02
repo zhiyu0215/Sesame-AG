@@ -11,7 +11,9 @@
 ## 风控日志（日志中心-技术排障）
 - 通道 `risk`（`LogChannel.RISK`）由 `customizations/risklog/RiskLog.kt` 提供，`apply.sh` 复制到 `util/`；`LogCatalog`/`Log.kt` 的注册走幂等补丁。
 - 所有风控命中统一调 `RiskLog.record(kind, source, handled, detail)`，不直接写 `Log.risk`；模块/功能上下文由 `TaskFlow` 执行期 `RiskLog.enterFlow(moduleName, flowName)` 注入。
-- “人气太旺啦”走 XLight 217/61002，不命中通用关键词判定，各模块必须在判定处显式调用 `RiskLog.record(RiskKind.AD_TRAFFIC, ...)`，否则会漏记。
+- **上下文必须跨线程**：验证码/风控回调由目标应用主线程触发，与执行任务的工作线程不共享 ThreadLocal，只读线程栈会得到 null 并显示「未知模块 / 未知功能」。`RiskLog` 因此额外保留 `@Volatile fallbackContext`（`enterFlow` 时刷新，close 时刻意不清空，因为弹窗常在 query 返回后才出现），`currentContext()` 先取线程栈、再回退到它。
+- “人气太旺啦”走 XLight 217/61002。上游 `RpcOfflineRisk.isAdTrafficRisk` 原先要求**同一对象**上 `retCode==217 && sspErrorCode==61002`，而真实响应里风控码常落在 `code`/`resultCode`/`errorCode` 且嵌在 `resData` 中，导致**从不命中**（日志里只有滑块/拼图）。已改为按 `extractCode` 的字段集合递归匹配、任一码命中即算，并纳入 `_taskFlowStopObject`；`apply.sh` 有对应幂等补丁（marker `matchesAdTrafficCode`）。
+- 各模块判定处仍需显式调用 `RiskLog.record(RiskKind.AD_TRAFFIC, ...)`：`AntOrchard`/`AntStall` 已就位，且都以 `isAdTrafficRisk` 把关，修好该函数后即会正常记录。
 - `apply.sh` 的补丁已全部改为幂等（`patch_idempotent`）：源码树已应用过时打印「⏭ 跳过」，可重复执行。
 - **坑**：本仓库提交的是「已打补丁」的源码树，CI 仍会再跑一次 `apply.sh`。任何非幂等补丁都会叠加出重复 `@JvmStatic`/`@JvmOverloads`（`This annotation is not repeatable`）或重复函数（`Conflicting overloads`）导致构建失败。新增修改型补丁必须用 `patch_idempotent` + 唯一 marker，禁止用裸 `patch()`。
 

@@ -100,12 +100,45 @@ object RpcOfflineRisk {
     }
 
     fun isAdTrafficRisk(jsonObject: JSONObject): Boolean =
-        sequenceOf(jsonObject, jsonObject.optJSONObject("resData"))
-            .filterNotNull()
-            .any { response ->
-                response.optString("retCode") == XLIGHT_TRAFFIC_RESTRICTION_CODE &&
-                    response.optString("sspErrorCode") == XLIGHT_TRAFFIC_RESTRICTION_SSP_CODE
+        matchesAdTrafficCode(jsonObject, 0) ||
+            jsonObject.optJSONObject("_taskFlowStopObject")?.let { matchesAdTrafficCode(it, 0) } == true
+
+    /** 与 extractCode 保持一致的风控码字段集合。 */
+    private val adTrafficCodeFields = arrayOf(
+        "code", "resultCode", "errorCode", "retCode", "errCode", "error", "sspErrorCode",
+    )
+
+    /** 风控码可能出现的嵌套层级。 */
+    private val adTrafficNestedKeys = arrayOf("resData", "result", "data", "extendInfo")
+
+    /**
+     * 递归匹配“人气太旺啦”风控码。
+     *
+     * 原实现只在同一对象上同时要求 `retCode == 217` 且 `sspErrorCode == 61002`，
+     * 而真实响应里风控码常落在 `code` / `resultCode` / `errorCode` 上、并嵌在
+     * `resData` 等子对象中，两个码也未必同时出现，导致该风控从未被识别。
+     */
+    private fun matchesAdTrafficCode(node: JSONObject?, depth: Int): Boolean {
+        if (node == null || depth > 4) {
+            return false
+        }
+        for (field in adTrafficCodeFields) {
+            val value = node.optString(field).trim()
+            if (value == XLIGHT_TRAFFIC_RESTRICTION_CODE || value == XLIGHT_TRAFFIC_RESTRICTION_SSP_CODE) {
+                return true
             }
+        }
+        val message = extractMessage(node)
+        if (message.contains("人气太旺") || message.contains("太旺")) {
+            return true
+        }
+        for (key in adTrafficNestedKeys) {
+            if (matchesAdTrafficCode(node.optJSONObject(key), depth + 1)) {
+                return true
+            }
+        }
+        return false
+    }
 
     /**
      * “人气太旺啦”专用记录：该风控走 XLight 217/61002，不一定会命中通用关键词判定，

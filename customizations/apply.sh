@@ -363,5 +363,61 @@ patch_idempotent('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt',
                  'fun risk(msg: String)',
                  [(RISK_LOG_OLD, RISK_LOG_NEW)])
 
+# ---- RpcOfflineRisk.kt：让 isAdTrafficRisk 覆盖真实的 217 / 61002 响应结构 ----
+# 上游原实现要求 retCode 与 sspErrorCode 同时命中同一个对象，实际响应中二者常分处不同层级，
+# 导致“人气太旺啦”永远判定不到、风控日志漏记。
+AD_TRAFFIC_OLD = '''    fun isAdTrafficRisk(jsonObject: JSONObject): Boolean =
+        sequenceOf(jsonObject, jsonObject.optJSONObject("resData"))
+            .filterNotNull()
+            .any { response ->
+                response.optString("retCode") == XLIGHT_TRAFFIC_RESTRICTION_CODE &&
+                    response.optString("sspErrorCode") == XLIGHT_TRAFFIC_RESTRICTION_SSP_CODE
+            }'''
+
+AD_TRAFFIC_NEW = '''    /**
+     * 是否为“人气太旺啦”类风控（XLight 217 / 61002）。
+     *
+     * 真实响应里风控码不一定落在 `retCode` 上，也可能嵌在 `resData` / `result` 等子对象中，
+     * 且 217 与 61002 未必同时出现在同一个对象上；因此按 [extractCode] 的字段集合递归匹配，
+     * 任一命中即视为广告流量风控。
+     */
+    fun isAdTrafficRisk(jsonObject: JSONObject): Boolean =
+        matchesAdTrafficCode(jsonObject, 0) ||
+            jsonObject.optJSONObject("_taskFlowStopObject")?.let { matchesAdTrafficCode(it, 0) } == true
+
+    /** 与 [extractCode] 保持一致的风控码字段集合。 */
+    private val adTrafficCodeFields = arrayOf(
+        "code", "resultCode", "errorCode", "retCode", "errCode", "error", "sspErrorCode",
+    )
+
+    /** 风控码可能出现的嵌套层级。 */
+    private val adTrafficNestedKeys = arrayOf("resData", "result", "data", "extendInfo")
+
+    private fun matchesAdTrafficCode(node: JSONObject?, depth: Int): Boolean {
+        if (node == null || depth > 4) {
+            return false
+        }
+        for (field in adTrafficCodeFields) {
+            val value = node.optString(field).trim()
+            if (value == XLIGHT_TRAFFIC_RESTRICTION_CODE || value == XLIGHT_TRAFFIC_RESTRICTION_SSP_CODE) {
+                return true
+            }
+        }
+        val message = extractMessage(node)
+        if (message.contains("人气太旺") || message.contains("太旺")) {
+            return true
+        }
+        for (key in adTrafficNestedKeys) {
+            if (matchesAdTrafficCode(node.optJSONObject(key), depth + 1)) {
+                return true
+            }
+        }
+        return false
+    }'''
+
+patch_idempotent('app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt',
+                 'matchesAdTrafficCode',
+                 [(AD_TRAFFIC_OLD, AD_TRAFFIC_NEW)])
+
 print("=== 自定义改动应用完成 ===")
 PYEOF

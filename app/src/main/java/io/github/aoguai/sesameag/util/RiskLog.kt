@@ -40,6 +40,16 @@ object RiskLog {
     /** 业务上下文栈：模块名 + 功能名。 */
     private val contextStack = ThreadLocal.withInitial { ArrayDeque<RiskContext>() }
 
+    /**
+     * 跨线程兜底上下文。
+     *
+     * 验证码 / 风控回调大多由目标应用主线程触发，与执行任务的工作线程不共享 ThreadLocal，
+     * 只读线程栈会得到 null 并显示“未知模块 / 未知功能”。这里保留最近一次进入的上下文，
+     * 供其它线程（Hook 回调等）读取；每次进入新功能都会刷新，始终指向最近执行的模块。
+     */
+    @Volatile
+    private var fallbackContext: RiskContext? = null
+
     data class RiskContext(
         val module: String,
         val flow: String,
@@ -48,18 +58,22 @@ object RiskLog {
     /** 进入某个模块的具体功能，返回可用于关闭的句柄。 */
     fun enterFlow(module: String, flow: String): AutoCloseable {
         val stack = contextStack.get()
-        stack.addLast(RiskContext(module, flow))
+        val context = RiskContext(module, flow)
+        stack.addLast(context)
+        fallbackContext = context
         return AutoCloseable {
-            val current = contextStack.get()
-            if (current.isNotEmpty()) {
-                current.removeLast()
+            stack.removeLastOccurrence(context)
+            if (stack.isEmpty()) {
+                contextStack.remove()
             }
+            // 刻意不清空 fallbackContext：验证码弹窗等回调常在 query 返回之后
+            // 才由目标应用主线程触发，保留最近一次上下文才能正确归属模块 / 功能。
         }
     }
 
     /** 当前正在执行的“模块 / 功能”，无上下文时返回 null。 */
     @JvmStatic
-    fun currentContext(): RiskContext? = contextStack.get().lastOrNull()
+    fun currentContext(): RiskContext? = contextStack.get().lastOrNull() ?: fallbackContext
 
     /**
      * 记录一次风控命中。

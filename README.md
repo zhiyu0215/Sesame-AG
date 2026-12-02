@@ -9,6 +9,12 @@
 
 ## 2026-12-02
 
+### `v0.2.8-20261202-risklog-attribution` · 修复风控日志漏记与归属未知
+
+- **修复「人气太旺啦」从不命中**：上游 `RpcOfflineRisk.isAdTrafficRisk` 只比对同一对象的 `retCode==217 && sspErrorCode==61002`，而真实响应里风控码常落在 `code`/`resultCode`/`errorCode` 并嵌在 `resData` 中，导致判定恒为 false、`AntOrchard`/`AntStall` 的 `RiskLog.record(AD_TRAFFIC)` 永不触发。改为按 `extractCode` 字段集合递归匹配（217 或 61002 任一命中即算），并纳入 `_taskFlowStopObject`
+- **修复模块/功能显示「未知」**：验证码与风控回调由目标应用主线程触发，与任务线程不共享 ThreadLocal，`currentContext()` 只读线程栈必然为空。`RiskLog` 新增 `@Volatile fallbackContext`（`enterFlow` 时刷新、close 时刻意保留），`currentContext()` 先取线程栈再回退到它
+- **补丁化**：`RpcOfflineRisk.kt` 为上游文件，新增幂等补丁（marker `matchesAdTrafficCode`），避免上游同步后修复丢失
+
 ### `v0.2.8-20261202-concise-notes` · 构建说明精简为核心条目
 
 - **统一精简格式**：新增 `customizations/ci/format_changes.py`，Release 说明与步骤摘要共用：去哈希、去 `[skip ci]`、过滤 `merge`/`chore`/`ci`/`docs`/`style`/`test` 等杂项、去重、单条超 72 字截断、最多 12 条并追加「… 等共 N 项」
