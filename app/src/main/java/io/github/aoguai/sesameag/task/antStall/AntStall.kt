@@ -48,6 +48,8 @@ import io.github.aoguai.sesameag.util.JsonUtil
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.RandomUtil
 import io.github.aoguai.sesameag.util.ResChecker
+import io.github.aoguai.sesameag.util.RiskKind
+import io.github.aoguai.sesameag.util.RiskLog
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
 import io.github.aoguai.sesameag.util.TimeCounter
 import io.github.aoguai.sesameag.util.TimeUtil
@@ -1928,6 +1930,12 @@ class AntStall : ModelTask() {
                 )
             val playingResult = json.optJSONObject("playingResult")
             if (RpcOfflineRisk.isAdTrafficRisk(json) && playingResult == null) {
+                RiskLog.record(
+                    kind = RiskKind.AD_TRAFFIC,
+                    source = "AntStallRpcCall.xlightPlugin",
+                    handled = "业务限流，本轮暂停该项",
+                    detail = extractStallTaskFailureMessage(json),
+                )
                 return StallXlightRoundResult(
                     finishedCount,
                     stallTaskActionFailureResult(

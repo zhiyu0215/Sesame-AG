@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import io.github.aoguai.sesameag.util.RiskKind;
+import io.github.aoguai.sesameag.util.RiskLog;
 
 import io.github.aoguai.sesameag.hook.XC_MethodHook;
 import io.github.aoguai.sesameag.hook.XposedHelpers;
@@ -1227,6 +1229,11 @@ public final class PuzzleCaptchaHook {
                 if (tips.contains(keyword)) {
                     Log.i(TAG, "自动关闭异常提示栏: " + tips
                             + " 触发方法" + map.get("operationType"));
+                    RiskLog.record(
+                            keyword.contains("人气太旺") ? RiskKind.AD_TRAFFIC : RiskKind.ACCESS_DENIED,
+                            "验证弹窗提示语",
+                            "已自动关闭提示栏",
+                            tips);
                     closeTipBar(target);
                     return false;
                 }
@@ -1243,6 +1250,11 @@ public final class PuzzleCaptchaHook {
         }
         sLastPageManualAt = now;
         Log.record("拼图验证❌失败（页面拼图与本地滑动都未通过），请手动完成验证");
+        RiskLog.record(
+                RiskKind.SLIDER_CAPTCHA,
+                "页面拼图/滑动验证",
+                "自动验证未通过，已提示手动完成",
+                "页面拼图与本地滑动都未通过");
         Toast.show("自动验证未通过，请手动完成", true);
     }
 
@@ -1749,6 +1761,12 @@ public final class PuzzleCaptchaHook {
         String message = success ? "自动验证完成" : "自动验证失败，请手动完成";
         Log.i(TAG, message);
         Log.record("拼图验证" + (success ? "✅成功" : "❌失败"));
+        // 通过与否都属于风控命中：已自动通过的同样要留痕，便于回溯是哪个模块的哪个功能触发了验证。
+        RiskLog.record(
+                RiskKind.SLIDER_CAPTCHA,
+                "验证弹窗自动验证",
+                success ? "已自动通过验证" : "自动验证未通过，已提示手动完成",
+                message);
         Toast.show(message, true);
     }
 

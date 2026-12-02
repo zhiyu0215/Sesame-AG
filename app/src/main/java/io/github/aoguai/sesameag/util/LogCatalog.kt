@@ -27,6 +27,7 @@ enum class LogTechKind(val displayName: String) {
     DEBUG("调试"),
     ERROR("错误"),
     CAPTURE("抓包"),
+    RISK("风控"),
     SYSTEM("系统");
 }
 
@@ -278,6 +279,15 @@ enum class LogChannel(
         moduleDomain = LogModuleDomain.COMMON,
         techKind = LogTechKind.CAPTURE,
         description = "Hook 请求响应、自定义 RPC 与抓包调试日志",
+        viewerGroup = LogViewerGroup.TECHNICAL,
+        visibleInViewer = true,
+    ),
+    RISK(
+        loggerName = "risk",
+        displayName = "风控日志",
+        moduleDomain = LogModuleDomain.COMMON,
+        techKind = LogTechKind.RISK,
+        description = "滑块/拼图验证与“人气太旺啦”等风控命中记录，精确到模块与具体功能",
         viewerGroup = LogViewerGroup.TECHNICAL,
         visibleInViewer = true,
     );

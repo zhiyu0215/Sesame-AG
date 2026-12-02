@@ -47,6 +47,16 @@ else
     exit 1
 fi
 
+# 改动2.6: 复制风控日志统一出口（新增文件，日志中心-技术排障-风控日志）
+RISKLOG_SRC="customizations/risklog/RiskLog.kt"
+if [ -f "$RISKLOG_SRC" ]; then
+    cp "$RISKLOG_SRC" "$UTIL_DST/RiskLog.kt"
+    echo "✅ 已复制 RiskLog.kt -> $UTIL_DST/"
+else
+    echo "❌ 未找到 $RISKLOG_SRC，终止"
+    exit 1
+fi
+
 # 改动3~7: 对 5 个「修改型」文件做精确锚点补丁（锚点缺失会显式失败，绝不静默跳过）
 python3 - <<'PYEOF'
 import sys
@@ -58,6 +68,22 @@ def patch(path, replacements):
     except FileNotFoundError:
         print(f"❌ 文件不存在，无法打补丁: {path}", file=sys.stderr)
         sys.exit(1)
+    for old, new in replacements:
+        if old not in text:
+            print(f"❌ 锚点未找到 in {path}: {old[:80]!r}", file=sys.stderr)
+            sys.exit(1)
+        text = text.replace(old, new, 1)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(text)
+    print(f"✅ 已应用补丁: {path}")
+
+def patch_idempotent(path, marker, replacements):
+    """幂等补丁：源码已含 marker 时跳过，避免重复应用叠加。"""
+    with open(path, 'r', encoding='utf-8') as f:
+        text = f.read()
+    if marker in text:
+        print(f"⏭ 已包含标记，跳过: {path}")
+        return
     for old, new in replacements:
         if old not in text:
             print(f"❌ 锚点未找到 in {path}: {old[:80]!r}", file=sys.stderr)
@@ -115,7 +141,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/util/TimeUtil.kt', [
 ])
 
 # ---- BaseModel.kt：新增 autoSlideCaptchaEnabled 字段并注册 ----
-patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
+patch_idempotent('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', 'captchaVerifyDelayMin', [
     (
         '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址',
         '        modelFields.addField(sendHookDataUrl) // Hook数据转发地址\n        modelFields.addField(autoSlideCaptchaEnabled) // 自动验证(滑动和拼图)\n        modelFields.addField(captchaVerifyDelayMin) // 自动验证延迟最小值(毫秒)\n        modelFields.addField(captchaVerifyDelayMax) // 自动验证延迟最大值(毫秒)',
@@ -146,7 +172,7 @@ patch('app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt', [
 ])
 
 # ---- SmartSchedulerManager.kt：保持唤醒开启时，等待期间也持锁，避免后台进程被冻结 ----
-patch('app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartSchedulerManager.kt', [
+patch_idempotent('app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartSchedulerManager.kt', 'executionWakeLock = acquireWakeLock(finalDelay + 5000)', [
     (
         '''                // 公共定时器等待调用方指定的触发间隔，保留到点执行语义；不是额外业务限速。
                 delay(finalDelay)''',
@@ -261,7 +287,7 @@ feature_hooks_block = '''    // --- 验证码/滑块 Hook 安装 ---
         return alipayVersion.compareTo(AlipayVersion(LEGACY_SLIDER_MAX_VERSION)) <= 0
     }'''
 
-patch('app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt', [
+patch_idempotent('app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt', 'LEGACY_SLIDER_MAX_VERSION', [
     (
         'import io.github.aoguai.sesameag.util.Log.error',
         'import io.github.aoguai.sesameag.util.FeatureFlagStore\nimport io.github.aoguai.sesameag.util.Log.error',
@@ -283,6 +309,59 @@ patch('app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt', [
         feature_hooks_block + '\n\n    // --- 广播接收器 ---',
     ),
 ])
+
+# ---- 风控日志：通道注册（技术排障）+ Log 门面 ----
+# 两处都是幂等补丁：源码已含风控通道 / risk 门面时自动跳过，重复应用不会叠加。
+RISK_CATALOG_OLD = '''        description = "Hook 请求响应、自定义 RPC 与抓包调试日志",
+        viewerGroup = LogViewerGroup.TECHNICAL,
+        visibleInViewer = true,
+    );'''
+RISK_CATALOG_NEW = '''        description = "Hook 请求响应、自定义 RPC 与抓包调试日志",
+        viewerGroup = LogViewerGroup.TECHNICAL,
+        visibleInViewer = true,
+    ),
+    RISK(
+        loggerName = "risk",
+        displayName = "风控日志",
+        moduleDomain = LogModuleDomain.COMMON,
+        techKind = LogTechKind.RISK,
+        description = "滑块/拼图验证与“人气太旺啦”等风控命中记录，精确到模块与具体功能",
+        viewerGroup = LogViewerGroup.TECHNICAL,
+        visibleInViewer = true,
+    );'''
+RISK_KIND_OLD = '    CAPTURE("抓包"),\n    SYSTEM("系统");'
+RISK_KIND_NEW = '    CAPTURE("抓包"),\n    RISK("风控"),\n    SYSTEM("系统");'
+
+patch_idempotent('app/src/main/java/io/github/aoguai/sesameag/util/LogCatalog.kt',
+                 'loggerName = "risk"',
+                 [(RISK_CATALOG_OLD, RISK_CATALOG_NEW), (RISK_KIND_OLD, RISK_KIND_NEW)])
+
+RISK_LOG_OLD = '''    @JvmStatic
+    fun capture(tag: String, msg: String) {
+        capture(formatTaggedMessage(tag, msg))
+    }'''
+RISK_LOG_NEW = '''    @JvmStatic
+    fun capture(tag: String, msg: String) {
+        capture(formatTaggedMessage(tag, msg))
+    }
+
+    /**
+     * 风控日志专用通道：滑块/拼图验证与“人气太旺啦”等风控命中只写这里，
+     * 不与其它日志混写，便于在「日志中心-技术排障-风控日志」单独排查。
+     */
+    @JvmStatic
+    fun risk(msg: String) {
+        write(LogChannel.RISK, Severity.WARN, msg)
+    }
+
+    @JvmStatic
+    fun risk(tag: String, msg: String) {
+        risk(formatTaggedMessage(tag, msg))
+    }'''
+
+patch_idempotent('app/src/main/java/io/github/aoguai/sesameag/util/Log.kt',
+                 'fun risk(msg: String)',
+                 [(RISK_LOG_OLD, RISK_LOG_NEW)])
 
 print("=== 自定义改动应用完成 ===")
 PYEOF

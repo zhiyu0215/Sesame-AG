@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Forest
+import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -103,6 +104,7 @@ private fun iconFor(channel: LogChannel): ImageVector {
         LogChannel.SPORTS -> Icons.AutoMirrored.Rounded.DirectionsRun
         LogChannel.DEBUG, LogChannel.RUNTIME -> Icons.Rounded.BugReport
         LogChannel.ERROR -> Icons.Rounded.ErrorOutline
+        LogChannel.RISK -> Icons.Rounded.GppMaybe
         LogChannel.CAPTURE -> Icons.Rounded.History
         else -> Icons.Rounded.Description
     }

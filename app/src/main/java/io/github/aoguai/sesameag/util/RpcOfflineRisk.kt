@@ -41,6 +41,33 @@ object RpcOfflineRisk {
         return riskKeywords.any { keyword -> message.contains(keyword, ignoreCase = true) }
     }
 
+    /** 把命中的关键词归类成风控类型，供风控日志标注。 */
+    fun classifyRisk(
+        code: String,
+        message: String,
+    ): RiskKind {
+        val text = message.trim()
+        val normalizedCode = code.trim()
+        if (text.contains("人气太旺") || text.contains("太旺")) {
+            return RiskKind.AD_TRAFFIC
+        }
+        if (text.contains("滑块") || text.contains("滑塊") ||
+            text.contains("拼图") || text.contains("拼圖") ||
+            text.contains("验证码", ignoreCase = true) ||
+            text.contains("驗證碼", ignoreCase = true) ||
+            text.contains("captcha", ignoreCase = true)
+        ) {
+            return RiskKind.SLIDER_CAPTCHA
+        }
+        if (hardBlockKeywords.any { text.contains(it, ignoreCase = true) } || directRiskCodes.contains(normalizedCode)) {
+            return RiskKind.ACCESS_DENIED
+        }
+        if (verificationKeywords.any { text.contains(it, ignoreCase = true) }) {
+            return RiskKind.VERIFY_REQUIRED
+        }
+        return RiskKind.OTHER
+    }
+
     fun isOfflineRisk(
         code: String,
         message: String,
@@ -80,6 +107,29 @@ object RpcOfflineRisk {
                     response.optString("sspErrorCode") == XLIGHT_TRAFFIC_RESTRICTION_SSP_CODE
             }
 
+    /**
+     * “人气太旺啦”专用记录：该风控走 XLight 217/61002，不一定会命中通用关键词判定，
+     * 因此各模块判定到它时必须显式调用本方法，保证风控日志不漏输出。
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun recordAdTrafficRisk(
+        source: String,
+        response: JSONObject,
+        handled: String = "业务限流，本轮暂停该项",
+    ): Boolean {
+        if (!isAdTrafficRisk(response)) {
+            return false
+        }
+        RiskLog.record(
+            kind = RiskKind.AD_TRAFFIC,
+            source = source,
+            handled = handled,
+            detail = extractMessage(response),
+        )
+        return true
+    }
+
     fun enterOfflineIfNeeded(
         source: String,
         code: String,
@@ -88,10 +138,17 @@ object RpcOfflineRisk {
         if (!isOfflineRisk(code, message)) {
             return false
         }
-        if (!ApplicationHookConstants.isOffline()) {
-            val detail = buildDetail(source, code, message)
-            // 风控/验证(含滑块)命中时显式落错误日志，保留触发响应的原始线索，
-            // 避免仅静默进入离线模式而在日志中查不到任何风控痕迹。
+        val detail = buildDetail(source, code, message)
+        val alreadyOffline = ApplicationHookConstants.isOffline()
+        // 风控/验证(含滑块)命中时写入独立风控通道，保留触发响应的原始线索，
+        // 避免仅静默进入离线模式而在日志中查不到任何风控痕迹。
+        RiskLog.record(
+            kind = classifyRisk(code, message),
+            source = source,
+            handled = if (alreadyOffline) "已处于离线暂停状态，重复命中" else "进入离线暂停，等待验证解除",
+            detail = detail,
+        )
+        if (!alreadyOffline) {
             Log.error(TAG, "命中风控/验证拦截，进入离线 | $detail")
             ApplicationHookConstants.enterOffline(
                 ApplicationHookConstants.getOfflineCooldownMs(),

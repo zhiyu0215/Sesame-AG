@@ -8,6 +8,12 @@
 - **README 更新日志**：每次构建（上游同步 / 自定义改动 / 回退）都要在 `README.md` 按现有模板新增一条：`## YYYY-MM-DD` → `### \`vX.Y.Z-YYYYMMDD-<短哈希>\` · HH:MM 构建` → 核心改动条目。日期段倒序，只写核心重点。
 - **构建日志体现核心功能**：`customizations/build-highlights.md` 是当前版本核心自定义功能清单，`build-sesame-ag.yml` 生成 Release 说明时自动追加为「✨ 本次构建核心重点功能」。功能增删时同步改该文件。
 
+## 风控日志（日志中心-技术排障）
+- 通道 `risk`（`LogChannel.RISK`）由 `customizations/risklog/RiskLog.kt` 提供，`apply.sh` 复制到 `util/`；`LogCatalog`/`Log.kt` 的注册走幂等补丁。
+- 所有风控命中统一调 `RiskLog.record(kind, source, handled, detail)`，不直接写 `Log.risk`；模块/功能上下文由 `TaskFlow` 执行期 `RiskLog.enterFlow(moduleName, flowName)` 注入。
+- “人气太旺啦”走 XLight 217/61002，不命中通用关键词判定，各模块必须在判定处显式调用 `RiskLog.record(RiskKind.AD_TRAFFIC, ...)`，否则会漏记。
+- `apply.sh` 的补丁已全部改为幂等（`patch_idempotent`）：源码树已应用过时打印「⏭ 跳过」，可重复执行。
+
 ## 验证码迁移（自动验证/滑动/拼图）
 - 以 `customizations/` 补丁方式维护：`customizations/apply.sh` 在 GitHub Actions 构建前应用。
 - 原因：`build-sesame-ag.yml` 用 `git merge upstream/dev -X theirs` 同步上游，源码树的直接改动会在冲突时被上游覆盖，因此迁移只能走构建时补丁。

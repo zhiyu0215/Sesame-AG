@@ -48,6 +48,8 @@ import io.github.aoguai.sesameag.util.FriendGuard
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.RandomUtil
 import io.github.aoguai.sesameag.util.ResChecker
+import io.github.aoguai.sesameag.util.RiskKind
+import io.github.aoguai.sesameag.util.RiskLog
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
 import io.github.aoguai.sesameag.util.maps.UserMap
 import io.github.aoguai.sesameag.util.SerialTaskQueue
@@ -2030,6 +2032,12 @@ class AntOrchard : ModelTask() {
         if (!RpcOfflineRisk.isAdTrafficRisk(response)) {
             return null
         }
+        RiskLog.record(
+            kind = RiskKind.AD_TRAFFIC,
+            source = "XLightRpcCall.xlightPlugin",
+            handled = "业务限流，本轮暂停该项",
+            detail = extractOrchardRpcMessage(response),
+        )
         return TaskFlowActionResult.failure(
             failureType = TaskRpcFailureType.BUSINESS_LIMIT,
             code = extractOrchardFailureCode(response).ifBlank { "AD_TRAFFIC_RISK" },

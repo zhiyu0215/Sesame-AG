@@ -194,6 +194,11 @@ object Log {
     }
 
     @JvmStatic
+    @JvmOverloads
+    @JvmOverloads
+    @JvmOverloads
+    @JvmOverloads
+    @JvmOverloads
     fun record(msg: String, type: Int = 1) {
         val taggedMessage = extractTaggedModuleMessage(msg)
         if (taggedMessage != null) {
@@ -208,6 +213,11 @@ object Log {
     }
 
     @JvmStatic
+    @JvmOverloads
+    @JvmOverloads
+    @JvmOverloads
+    @JvmOverloads
+    @JvmOverloads
     fun record(tag: String, msg: String, type: Int = 1) {
         record(formatTaggedMessage(tag, msg), type)
     }
@@ -346,6 +356,20 @@ object Log {
         capture(formatTaggedMessage(tag, msg))
     }
 
+    /**
+     * 风控日志专用通道：滑块/拼图验证与“人气太旺啦”等风控命中只写这里，
+     * 不与其它日志混写，便于在「日志中心-技术排障-风控日志」单独排查。
+     */
+    @JvmStatic
+    fun risk(msg: String) {
+        write(LogChannel.RISK, Severity.WARN, msg)
+    }
+
+    @JvmStatic
+    fun risk(tag: String, msg: String) {
+        risk(formatTaggedMessage(tag, msg))
+    }
+
     @JvmStatic
     fun d(tag: String, msg: String) {
         debug(formatTaggedMessage(tag, msg))
@@ -372,6 +396,11 @@ object Log {
     }
 
     @JvmStatic
+    @JvmOverloads
+    @JvmOverloads
+    @JvmOverloads
+    @JvmOverloads
+    @JvmOverloads
     fun e(tag: String, msg: String, th: Throwable? = null) {
         val finalMsg = if (th == null) {
             formatTaggedMessage(tag, msg)
