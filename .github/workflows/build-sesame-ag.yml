@@ -229,6 +229,25 @@ jobs:
           echo "dev_latest_commit_msg=${DEV_MSG}" >> $GITHUB_OUTPUT
           echo "dev_latest_commit_time=${DEV_TIME}" >> $GITHUB_OUTPUT
 
+          # 本次构建新增 / 修复：上一个 Release 标签..HEAD，排除上游同步来的提交
+          # 只保留本仓库自有改动，保证每次 Release 说明仅体现本次内容
+          git fetch --tags --force --quiet 2>/dev/null || true
+          PREV_TAG=$(git tag --sort=-creatordate | head -n1)
+          if [ -n "${PREV_TAG}" ]; then
+            BUILD_CHANGES=$(git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..HEAD" --not upstream/dev 2>/dev/null || true)
+          else
+            BUILD_CHANGES=$(git log --no-merges --max-count=10 --pretty=format:'- %s' HEAD --not upstream/dev 2>/dev/null || true)
+          fi
+          if [ -z "${BUILD_CHANGES}" ]; then
+            BUILD_CHANGES="- 本次构建仅同步上游代码，无自定义功能改动"
+          fi
+          echo "prev_tag=${PREV_TAG}" >> $GITHUB_OUTPUT
+          {
+            echo 'build_changes<<BUILD_CHANGES_EOF'
+            echo "${BUILD_CHANGES}"
+            echo 'BUILD_CHANGES_EOF'
+          } >> $GITHUB_OUTPUT
+
       - name: 生成Release说明文件
         env:
           VERSION: ${{ steps.prepare_assets.outputs.version }}
@@ -239,6 +258,7 @@ jobs:
           DEV_LATEST_COMMIT_TIME: ${{ steps.prepare_assets.outputs.dev_latest_commit_time }}
           HAS_UPDATE: ${{ needs.sync-upstream.outputs.has_update }}
           CHANGE_LOG: ${{ needs.sync-upstream.outputs.change_log }}
+          BUILD_CHANGES: ${{ steps.prepare_assets.outputs.build_changes }}
         run: |
           cat > release-body.md << 'BODY_EOF'
           ## 📦 构建信息
@@ -263,12 +283,12 @@ jobs:
             done
           fi
 
-          # 本次构建核心重点功能（取自 customizations/build-highlights.md）
-          if [ -f customizations/build-highlights.md ]; then
+          # 本次构建新增 / 修复（仅本仓库自有提交，已排除上游同步内容）
+          if [ -n "$BUILD_CHANGES" ]; then
             echo "" >> release-body.md
-            echo "## ✨ 本次构建核心重点功能" >> release-body.md
+            echo "## ✨ 本次构建新增 / 修复" >> release-body.md
             echo "" >> release-body.md
-            cat customizations/build-highlights.md >> release-body.md
+            echo "$BUILD_CHANGES" >> release-body.md
           fi
 
           cat >> release-body.md << 'BODY_EOF'

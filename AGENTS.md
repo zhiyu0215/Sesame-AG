@@ -6,7 +6,7 @@
 
 ## 构建留痕约定（每次构建必须遵守）
 - **README 更新日志**：每次构建（上游同步 / 自定义改动 / 回退）都要在 `README.md` 按现有模板新增一条：`## YYYY-MM-DD` → `### \`vX.Y.Z-YYYYMMDD-<短哈希>\` · HH:MM 构建` → 核心改动条目。日期段倒序，只写核心重点。
-- **构建日志体现核心功能**：`customizations/build-highlights.md` 是当前版本核心自定义功能清单，`build-sesame-ag.yml` 生成 Release 说明时自动追加为「✨ 本次构建核心重点功能」。功能增删时同步改该文件。
+- **构建说明只体现本次变更**：`build-sesame-ag.yml` 自动取「上一个 Release 标签 → 本次 HEAD」的本仓库自有提交（`--not upstream/dev`，排除上游同步内容），渲染为 Release 说明的「✨ 本次构建新增 / 修复」。**不再维护累积功能清单**（`build-highlights.md` 已删除），提交信息即构建说明来源，须写清 `feat(scope):` / `fix(scope):`。
 
 ## 风控日志（日志中心-技术排障）
 - 通道 `risk`（`LogChannel.RISK`）由 `customizations/risklog/RiskLog.kt` 提供，`apply.sh` 复制到 `util/`；`LogCatalog`/`Log.kt` 的注册走幂等补丁。

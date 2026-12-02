@@ -9,6 +9,12 @@
 
 ## 2026-12-02
 
+### `v0.2.8-20261202-release-notes` · 构建说明只显示本次变更
+
+- **Release 说明改为「本次构建新增 / 修复」**：由 CI 从「上一个 Release 标签 → 本次 HEAD」的提交自动生成，并排除上游同步来的提交，只体现本次构建自己的新增与修复
+- **移除累积清单**：删除 `customizations/build-highlights.md`，不再每次全量追加历史功能，避免 Release 说明越滚越长、看不出本次改了什么
+- **无需人工维护**：提交信息即构建说明来源，写清 `<type>(<scope>): 说明` 即可自动呈现
+
 ### `v0.2.8-20261202-risklog-fix` · 修复构建失败
 
 - **修复编译失败**：`apply.sh` 的 `Log.kt`/`Toast.kt`/`TimeUtil.kt` 补丁未做幂等，在已打补丁的源码上重复应用，导致 `@JvmStatic`/`@JvmOverloads` 重复（`This annotation is not repeatable`）与 `sleep` 重复定义（`Conflicting overloads`）
@@ -97,7 +103,7 @@
 
    日期段落按时间**倒序**排列，同一天多次构建写在同一个日期段落下。只写**核心重点**，不罗列全部提交。
 
-2. **构建日志体现核心功能**：`customizations/build-highlights.md` 维护当前版本的核心自定义功能清单，`build-sesame-ag.yml` 在生成 Release 说明时自动追加为「✨ 本次构建核心重点功能」段落。**功能有增删时同步更新该文件**，确保每次构建的 Release 页面都能直接看出本版本提供了哪些能力。
+2. **构建说明只体现本次变更**：`build-sesame-ag.yml` 生成 Release 说明时，自动取「上一个 Release 标签 → 本次 HEAD」之间**本仓库自有**的提交（`--not upstream/dev`，排除上游同步内容），渲染为「✨ 本次构建新增 / 修复」段落。**不再维护累积功能清单**，因此提交信息要写清本次改动（`feat(scope): 说明` / `fix(scope): 说明`）。
 
 ### 铁律：自定义改动一律走 `customizations/`，禁止直接改源码
 
