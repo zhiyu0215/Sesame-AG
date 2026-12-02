@@ -9,6 +9,15 @@
 
 ## 2026-12-02
 
+### `v0.2.8-20261202-touch-injection` · 滑块验证改为系统级注入 + 真手指物理属性
+
+- **A 系统级注入**：新增 `TouchInjector`，优先走 `Instrumentation.sendPointerSync`，事件真正进入系统输入管线（InputManager → Window → View），页面侧 `isTrusted` 为 true；注入失败则本进程内永久降级为 `dispatchTouchEvent`，不反复白试
+- **B 物理属性拟真**：压力不再恒定 1.00，按阶段 0.86→0.97→0.93→0.88 并带抖动；接触面积与压力正相关；`toolMajor/Minor` 30~46px 长短轴有差异；抬指压力归零、面积收缩；`toolType` 显式 FINGER
+- **坐标语义修正**：`PuzzleSwipe.send` 由视图内坐标改为屏幕绝对坐标（系统管线要求），DOWN/MOVE/UP/CANCEL 四处同步
+- **兜底同步**：`MotionEventSimulator` 也改走 `TouchInjector`，不再用 `pressure=1f/size=1f`
+- **可验证**：复用既有 `JS_WATCH`/`JS_TAIL`，拖动后回读页面侧 `isTrusted`/`force`/`radius`/帧间隔写日志，直接确认注入是否生效
+- **已备份**：改造前方案存于 `customizations/backup/`，附回退步骤
+
 ### `v0.2.8-20261202-risklog-attribution` · 修复风控日志漏记与归属未知
 
 - **修复「人气太旺啦」从不命中**：上游 `RpcOfflineRisk.isAdTrafficRisk` 只比对同一对象的 `retCode==217 && sspErrorCode==61002`，而真实响应里风控码常落在 `code`/`resultCode`/`errorCode` 并嵌在 `resData` 中，导致判定恒为 false、`AntOrchard`/`AntStall` 的 `RiskLog.record(AD_TRAFFIC)` 永不触发。改为按 `extractCode` 字段集合递归匹配（217 或 61002 任一命中即算），并纳入 `_taskFlowStopObject`

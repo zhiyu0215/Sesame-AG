@@ -3,7 +3,6 @@ package io.github.aoguai.sesameag.hook;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -77,6 +76,28 @@ final class PuzzleSwipe {
         } else {
             MAIN.post(run);
         }
+    }
+
+    /**
+     * 诊断用：拖动前挂上只读监听，拖动后把“本次自动轨迹”在页面侧的特征读回来，
+     * 重点看 isTrusted 是否为 1（系统级注入应为 1，直接派发恒为 0），
+     * 以及 force / radiusX / radiusY 是否落在真手指区间。
+     * 只读，不产生触摸，不影响验证流程。
+     */
+    static void watchAutoSwipe(View target) {
+        if (target == null) {
+            return;
+        }
+        callJs(target, JS_WATCH, null);
+    }
+
+    /** 诊断用：读回上一次 {@link #watchAutoSwipe} 之后页面收到的触摸特征。 */
+    static void reportAutoSwipe(View target, String channelName) {
+        if (target == null) {
+            return;
+        }
+        MAIN.postDelayed(() -> callJs(target, JS_TAIL,
+                "拼图验证🖐️自动轨迹特征[" + channelName + "]: "), 400L);
     }
 
     /**
@@ -226,11 +247,14 @@ final class PuzzleSwipe {
         }
 
         void begin() {
-            if (!available()) {
+            if (!available() || !TouchInjector.windowReady(target)) {
                 finish(false, "WINDOW_UNAVAILABLE");
                 return;
             }
             target.getLocationOnScreen(origin);
+            Log.i("PuzzleSwipe", "开始拖动，注入通道=" + TouchInjector.preferredChannel().name()
+                    + "（" + TouchInjector.describe() + "）");
+            watchAutoSwipe(target);
             MAIN.postDelayed(this::startDown, 60L);
         }
 
@@ -241,7 +265,7 @@ final class PuzzleSwipe {
             }
             downTime = SystemClock.uptimeMillis();
             down = true;
-            if (!send(MotionEvent.ACTION_DOWN, sx - origin[0], sy - origin[1], 0f)) {
+            if (!send(MotionEvent.ACTION_DOWN, sx, sy, 0f)) {
                 finish(false, "DOWN_REJECTED");
                 return;
             }
@@ -261,7 +285,7 @@ final class PuzzleSwipe {
             }
             long now = SystemClock.uptimeMillis();
             float progress = Math.min(1f, (now - downTime) / (float) duration);
-            if (!send(MotionEvent.ACTION_MOVE, step[1] - origin[0], step[2] - origin[1], progress)) {
+            if (!send(MotionEvent.ACTION_MOVE, step[1], step[2], progress)) {
                 finish(false, "INPUT_REJECTED");
             }
         }
@@ -274,31 +298,18 @@ final class PuzzleSwipe {
                 finish(false, "WINDOW_UNAVAILABLE");
                 return;
             }
-            boolean accepted = send(MotionEvent.ACTION_UP, ex - origin[0], ey - origin[1], 1f);
+            boolean accepted = send(MotionEvent.ACTION_UP, ex, ey, 1f);
             down = false;
+            reportAutoSwipe(target, TouchInjector.preferredChannel().name());
             finish(accepted, accepted ? "INPUT_FINISHED" : "INPUT_REJECTED");
         }
 
-        boolean send(int action, float localX, float localY, float progress) {
+        boolean send(int action, float screenX, float screenY, float progress) {
             long eventTime = SystemClock.uptimeMillis();
-            MotionEvent.PointerProperties props = new MotionEvent.PointerProperties();
-            props.id = 0;
-            props.toolType = MotionEvent.TOOL_TYPE_FINGER;
-            MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
-            coords.x = localX;
-            coords.y = localY;
-            boolean released = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
-            // 按实机抓到的真手指样本对齐：按下到抬起前压力恒为 1.00，抬起为 0。
-            // 之前用 0.55~0.85 的起伏值，页面收到的 forward(force) 与真机样本明显不同。
-            coords.pressure = released ? 0f : 1f;
-            coords.size = 0.8f;
-            coords.toolMajor = 36f;
-            coords.toolMinor = 36f;
-            MotionEvent event = MotionEvent.obtain(downTime, eventTime, action, 1,
-                    new MotionEvent.PointerProperties[]{props}, new MotionEvent.PointerCoords[]{coords},
-                    0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+            TouchInjector.Channel channel = TouchInjector.preferredChannel();
+            MotionEvent event = TouchInjector.obtain(downTime, eventTime, action, screenX, screenY, progress);
             try {
-                return target.dispatchTouchEvent(event);
+                return TouchInjector.send(target, event, channel);
             } catch (Throwable failed) {
                 return false;
             } finally {
@@ -313,7 +324,7 @@ final class PuzzleSwipe {
             done = true;
             if (down) {
                 // 手指还按着就结束：补一个 CANCEL，避免宿主以为一直按着
-                send(MotionEvent.ACTION_CANCEL, ex - origin[0], ey - origin[1], 1f);
+                send(MotionEvent.ACTION_CANCEL, ex, ey, 1f);
                 down = false;
             }
             if (active == this) {

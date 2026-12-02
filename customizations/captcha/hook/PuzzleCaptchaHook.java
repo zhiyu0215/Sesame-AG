@@ -1523,28 +1523,33 @@ public final class PuzzleCaptchaHook {
                                                float endX, float endY, long duration) {
         try {
             long downTime = SystemClock.uptimeMillis();
-            MotionEvent down = MotionEvent.obtain(downTime, downTime,
-                    MotionEvent.ACTION_DOWN, startX, startY, 0);
-            view.dispatchTouchEvent(down);
-            down.recycle();
+            TouchInjector.Channel channel = TouchInjector.preferredChannel();
+            sendInjected(view, channel, downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY, 0f);
             int steps = 12;
             for (int i = 1; i <= steps; i++) {
                 long eventTime = downTime + duration * i / steps;
                 float x = startX + (endX - startX) * i / steps;
                 float y = startY + (endY - startY) * i / steps;
-                MotionEvent move = MotionEvent.obtain(downTime, eventTime,
-                        MotionEvent.ACTION_MOVE, x, y, 0);
-                view.dispatchTouchEvent(move);
-                move.recycle();
+                sendInjected(view, channel, downTime, eventTime, MotionEvent.ACTION_MOVE, x, y,
+                        i / (float) steps);
             }
-            MotionEvent up = MotionEvent.obtain(downTime, downTime + duration,
-                    MotionEvent.ACTION_UP, endX, endY, 0);
-            view.dispatchTouchEvent(up);
-            up.recycle();
+            sendInjected(view, channel, downTime, downTime + duration, MotionEvent.ACTION_UP,
+                    endX, endY, 1f);
             return true;
         } catch (Throwable t) {
             Log.printStackTrace(TAG + "#手势滑动失败", t);
             return false;
+        }
+    }
+
+    /** 用 TouchInjector 发一个事件并回收，保证兜底路径也是系统级注入 + 真手指物理属性。 */
+    private static void sendInjected(View view, TouchInjector.Channel channel, long downTime,
+                                     long eventTime, int action, float x, float y, float progress) {
+        MotionEvent event = TouchInjector.obtain(downTime, eventTime, action, x, y, progress);
+        try {
+            TouchInjector.send(view, event, channel);
+        } finally {
+            event.recycle();
         }
     }
 

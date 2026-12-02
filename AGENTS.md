@@ -22,6 +22,16 @@
 - 原因：`build-sesame-ag.yml` 用 `git merge upstream/dev -X theirs` 同步上游，源码树的直接改动会在冲突时被上游覆盖，因此迁移只能走构建时补丁。
 - 补丁分两类：新增文件放 `customizations/captcha/`（cp 落盘）；修改型文件（Log/Toast/TimeUtil/BaseModel/ApplicationHook/SmartSchedulerManager）在 apply.sh 内用锚点替换，锚点失效会显式报错。
 
+## 滑块/拼图验证的触摸注入（A+B 方案）
+- 派发统一走 `customizations/captcha/hook/TouchInjector.java`，**不要再直接 `view.dispatchTouchEvent`**：
+  - 优先 `Instrumentation.sendPointerSync`（系统输入管线，页面侧 `isTrusted=true`）；本进程内失败一次即 `markInstrumentationBroken` 永久降级 DIRECT，避免每次验证都白试。
+  - `sendPointerSync` 必须在主线程调用（内部会等待事件被消费），非主线程直接返回 false 走降级。
+- **坐标语义**：`TouchInjector.obtain` 与 `PuzzleSwipe.send` 用**屏幕绝对坐标**（系统管线要求）。改调用点时不要再减 `origin`，否则会偏移。
+- **物理属性**：压力按阶段 0.86→0.97→0.93→0.88 带 ±0.03 抖动，不再恒定 1.00；接触面积与压力正相关；`toolMajor/Minor` 30~46px 长短轴有差异；抬指压力 0、面积收缩。
+- **验证手段**：`PuzzleSwipe.watchAutoSwipe` / `reportAutoSwipe` 复用 `JS_WATCH`/`JS_TAIL`，拖动后把页面侧 `isTrusted`/`force`/`radiusX/Y`/帧间隔打进日志。日志里 `trusted=1` 说明系统级注入生效，`trusted=0` 说明已降级为 DIRECT。
+- **回退**：改造前方案备份在 `customizations/backup/`，回退步骤见该目录 `README.md`。
+- 本地无 Gradle，Java 语法用最小桩 `javac` 校验（`.polydev/stub/` 仅本地验证用，不要提交）。
+
 ## 无纸阅读改造
 - `customizations/forestread/ForestRead.kt` 整文件覆盖上游，移植自 Sesame-M 的 `ReadForestTask`：
   - 每章只 `sleep 400~1200ms`，上报的阅读时长随机 333~1000s（服务端按时长结算），整轮上百章几分钟读完；

@@ -84,38 +84,14 @@ public class MotionEventSimulator {
      * 辅助函数，用于创建和派发 MotionEvent.
      */
     private static void dispatchTouchEvent(View view, int action, float x, float y, long downTime, long eventTime) {
-        MotionEvent.PointerProperties[] properties = new MotionEvent.PointerProperties[1];
-        MotionEvent.PointerProperties pointerProps = new MotionEvent.PointerProperties();
-        pointerProps.id = 0;
-        pointerProps.toolType = MotionEvent.TOOL_TYPE_FINGER;
-        properties[0] = pointerProps;
-        
-        MotionEvent.PointerCoords[] cords = new MotionEvent.PointerCoords[1];
-        MotionEvent.PointerCoords pointerCoords = new MotionEvent.PointerCoords();
-        pointerCoords.x = x;
-        pointerCoords.y = y;
-        pointerCoords.pressure = 1f;
-        pointerCoords.size = 1f;
-        cords[0] = pointerCoords;
-        
-        MotionEvent event = MotionEvent.obtain(
-                downTime,
-                eventTime,
-                action,
-                1,
-                properties,
-                cords,
-                0,
-                0,
-                1f,
-                1f,
-                0,
-                0,
-                0,
-                0
-        );
-        
-        view.dispatchTouchEvent(event);
-        event.recycle(); // 回收事件，避免内存泄漏
+        // 统一走 TouchInjector：优先系统级注入（isTrusted=true），失败自动降级为直接派发；
+        // 压力/接触面积/长短轴按真手指样本随过程变化，不再是恒定的 pressure=1f、size=1f。
+        TouchInjector.Channel channel = TouchInjector.preferredChannel();
+        MotionEvent event = TouchInjector.obtain(downTime, eventTime, action, x, y, 0.5f);
+        try {
+            TouchInjector.send(view, event, channel);
+        } finally {
+            event.recycle(); // 回收事件，避免内存泄漏
+        }
     }
 }
