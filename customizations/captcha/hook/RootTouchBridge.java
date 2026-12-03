@@ -51,6 +51,35 @@ final class RootTouchBridge {
         return sService != null;
     }
 
+    /**
+     * 等待绑定完成，最多等 {@code timeoutMillis} 毫秒。
+     *
+     * <p>{@code bindService} 的 {@code ServiceConnection} 回调是异步投递到主线程的，
+     * 因此刚发起绑定后不能立即断言"不可用"，需要等回调到达。
+     * 不能阻塞主线程太久，这里用短间隔轮询。
+     */
+    static boolean waitBound(long timeoutMillis) {
+        if (sService != null) {
+            return true;
+        }
+        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMillis);
+        while (System.currentTimeMillis() < deadline) {
+            if (sService != null) {
+                return true;
+            }
+            if (UNAVAILABLE.get()) {
+                return false;
+            }
+            try {
+                Thread.sleep(25L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return sService != null;
+            }
+        }
+        return sService != null;
+    }
+
     static String lastError() {
         String e = sLastError;
         return e == null || e.length() == 0 ? "未知原因" : e;
@@ -76,7 +105,12 @@ final class RootTouchBridge {
         if (sService != null) {
             return true;
         }
-        if (context == null || Looper.myLooper() != Looper.getMainLooper()) {
+        if (context == null) {
+            markUnavailable("拿不到目标应用的 Context");
+            return false;
+        }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            markUnavailable("绑定 CommandService 必须在主线程调用");
             return false;
         }
         synchronized (RootTouchBridge.class) {
@@ -85,6 +119,7 @@ final class RootTouchBridge {
             }
             sBinding = true;
         }
+        Log.i(TAG, "开始绑定 root/Shizuku 命令通道：" + PKG + "/" + SERVICE);
         try {
             Intent intent = new Intent();
             intent.setComponent(new ComponentName(PKG, SERVICE));

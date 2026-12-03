@@ -30,16 +30,26 @@ final class RootSwipe {
     /** root/Shizuku 通道是否可用（已绑定且未标记失败）。 */
     static boolean available(Context context) {
         if (!RootTouchBridge.isAvailable()) {
+            Log.i(TAG, "root/Shizuku 通道已标记不可用：" + RootTouchBridge.lastError());
             return false;
         }
         if (RootTouchBridge.isBound()) {
+            Log.i(TAG, "root/Shizuku 通道就绪，本次用 shell input 注入");
             return true;
         }
         // 绑定必须发生在主线程（ServiceConnection 回调也回主线程）。
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            RootTouchBridge.ensureBound(context);
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.i(TAG, "当前不是主线程，无法发起 CommandService 绑定");
+            return false;
         }
-        return RootTouchBridge.isBound();
+        // 首次调用时绑定是异步的，同步等一小会儿，绑定成功就能立刻用上，
+        // 避免第一次验证必然退回旧方案。
+        RootTouchBridge.ensureBound(context);
+        boolean bound = RootTouchBridge.waitBound(1200L);
+        Log.i(TAG, bound
+                ? "root/Shizuku 通道已连接（本次绑定成功）"
+                : "root/Shizuku 通道未连接：" + RootTouchBridge.lastError());
+        return bound;
     }
 
     /**

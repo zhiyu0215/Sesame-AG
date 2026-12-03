@@ -37,6 +37,7 @@
   - **必须优先 `input swipe`，不要先试逐帧 `input motionevent`**：`input motionevent` 每条命令是独立进程，`downTime` 各自生成，InputManager 可能当成不同手势而丢弃 MOVE/UP。`input swipe` 单进程内完成 DOWN→MOVE→UP，手势完整。
   - 代价：`input swipe` 轨迹是**直线匀速**，拟人曲线（过冲/回正）在 root 通道上会丢失；DIRECT 通道仍保留完整物理属性。
   - 绑定必须在主线程发起（`ServiceConnection` 回调也回主线程），`exec` 放后台线程，避免主线程 await 死锁。
+  - **`bindService` 回调是异步的，发起绑定后不能立即读 `sService` 判定可用**——否则首次验证必然拿到 null 而退回旧方案，且 `usedRoot` 定型后不再重试。必须调 `RootTouchBridge.waitBound(1200L)` 等回调到达。绑定全流程都要留日志（开始绑定 / 已连接 / 未连接+原因），否则日志里搜不到 `RootTouchBridge` 根本无法排查。
 - **已证伪：`Instrumentation.sendPointerSync` 不可用**。它有两道硬前置：① `validateNotAppThread()` 禁止主线程调用（而注入必须在主线程以保证时序，直接抛 `RuntimeException`）；② 需要 `signature|privileged` 级的 `INJECT_EVENTS` 权限，本应用 Manifest 未声明、也无无障碍服务，普通应用永远拿不到。因此该通道**必然降级**，保留代码只为兼容极少数有权限的场景。
 - **物理属性**：压力按阶段 0.86→0.97→0.93→0.88 带 ±0.03 抖动，不再恒定 1.00；接触面积与压力正相关；`toolMajor/Minor` 30~46px 长短轴有差异；抬指压力 0、面积收缩。
 - **验证手段**：`PuzzleSwipe.watchAutoSwipe` / `reportAutoSwipe` 复用 `JS_WATCH`/`JS_TAIL`，拖动后把页面侧 `isTrusted`/`force`/`radiusX/Y`/帧间隔打进日志。日志里 `trusted=1` 说明真手指注入生效，`trusted=0` 说明走了 DIRECT。

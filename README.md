@@ -9,6 +9,13 @@
 
 ## 2026-12-02
 
+### `v0.2.8-20261202-root-swipe-bindfix` · 修复 root 通道首次绑定必失败、日志无输出
+
+- **根因**：`bindService` 的 `ServiceConnection` 回调是异步投递到主线程的，而 `RootSwipe.available()` 发起绑定后**立即**读 `sService`，首次调用必然拿到 null → 判定旧方案，且 `usedRoot` 定型后不再重试
+- **修复**：新增 `RootTouchBridge.waitBound(timeout)`，绑定后短间隔轮询等待（最多 1.2 秒），首次验证即可用上 root 通道
+- **补全诊断日志**：绑定全流程留痕——「开始绑定 root/Shizuku 命令通道」「已连接」「通道未连接：<原因>」，此前只在失败分支才打日志，成功或进行中静默，导致搜不到 `RootTouchBridge`
+- **提前失败原因**：`Context` 为空、非主线程绑定都改为显式记录，不再静默返回 false
+
 ### `v0.2.8-20261202-root-swipe` · 滑块验证改走 root/Shizuku 真手指注入
 
 - **根因确认**：`Instrumentation.sendPointerSync` 需 `INJECT_EVENTS`（`signature|privileged`，普通应用拿不到）且禁止主线程调用，因此必然降级。原「系统级注入」方案不可行，移除该路径的优先地位
