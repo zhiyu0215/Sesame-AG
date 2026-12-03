@@ -247,13 +247,13 @@ final class PuzzleSwipe {
         }
 
         void begin() {
-            if (!available() || !TouchInjector.windowReady(target)) {
+            if (!available()) {
                 finish(false, "WINDOW_UNAVAILABLE");
                 return;
             }
             target.getLocationOnScreen(origin);
             Log.i("PuzzleSwipe", "开始拖动，注入通道=" + TouchInjector.preferredChannel().name()
-                    + "（" + TouchInjector.describe() + "）");
+                    + "（" + TouchInjector.describe() + " 窗口就绪=" + TouchInjector.windowReady(target) + "）");
             watchAutoSwipe(target);
             MAIN.postDelayed(this::startDown, 60L);
         }
@@ -322,6 +322,7 @@ final class PuzzleSwipe {
                 return;
             }
             done = true;
+            Log.i("PuzzleSwipe", "拖动结束：" + (success ? "已递交" : "未递交") + "（" + reason + "）");
             if (down) {
                 // 手指还按着就结束：补一个 CANCEL，避免宿主以为一直按着
                 send(MotionEvent.ACTION_CANCEL, ex, ey, 1f);

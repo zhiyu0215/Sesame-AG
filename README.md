@@ -9,6 +9,13 @@
 
 ## 2026-12-02
 
+### `v0.2.8-20261202-touch-fix` · 修复注入层静默中止与降级坐标偏移
+
+- **修复静默中止**：`PuzzleSwipe.begin` 原先在 `windowReady` 为 false 时直接 `return` 且不留日志，导致滑块验证既不拖动也无任何输出。现改为不中止（交给 `send` 自动降级），并在日志中带出「窗口就绪=」
+- **修复降级坐标偏移**：`TouchInjector.send` 降级 DIRECT 时用屏幕坐标调 `dispatchTouchEvent`（该 API 要视图内坐标），整条轨迹偏移一个窗口位置。现由 `send` 内部 `offsetLocation` 换算
+- **修复兜底坐标来源**：`PuzzleCaptchaHook.swipeView` 算的是视图内坐标，已先 `getLocationOnScreen` 换算为屏幕坐标再传入
+- **可观测性**：`PuzzleSwipe.finish` 打印「拖动结束：已递交/未递交（原因）」，`WINDOW_UNAVAILABLE`/`DOWN_REJECTED`/`CANCELLED` 等中止路径全部留痕
+
 ### `v0.2.8-20261202-touch-injection` · 滑块验证改为系统级注入 + 真手指物理属性
 
 - **A 系统级注入**：新增 `TouchInjector`，优先走 `Instrumentation.sendPointerSync`，事件真正进入系统输入管线（InputManager → Window → View），页面侧 `isTrusted` 为 true；注入失败则本进程内永久降级为 `dispatchTouchEvent`，不反复白试

@@ -1504,9 +1504,12 @@ public final class PuzzleCaptchaHook {
         if (view == null || view.getWidth() <= 0 || view.getHeight() <= 0) {
             return false;
         }
-        float startX = view.getWidth() * 0.05f;
-        float endX = view.getWidth() * 0.95f;
-        float y = view.getHeight() / 2f;
+        int[] location = new int[2];
+        view.getLocationOnScreen(location);
+        // TouchInjector 约定屏幕绝对坐标：这里把视图内坐标换算过去，否则注入会偏移。
+        float startX = location[0] + view.getWidth() * 0.05f;
+        float endX = location[0] + view.getWidth() * 0.95f;
+        float y = location[1] + view.getHeight() / 2f;
         long duration = ThreadLocalRandom.current().nextLong(300L, 600L);
         if (view.isShown() && view.isEnabled()) {
             try {

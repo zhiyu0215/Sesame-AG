@@ -26,7 +26,8 @@
 - 派发统一走 `customizations/captcha/hook/TouchInjector.java`，**不要再直接 `view.dispatchTouchEvent`**：
   - 优先 `Instrumentation.sendPointerSync`（系统输入管线，页面侧 `isTrusted=true`）；本进程内失败一次即 `markInstrumentationBroken` 永久降级 DIRECT，避免每次验证都白试。
   - `sendPointerSync` 必须在主线程调用（内部会等待事件被消费），非主线程直接返回 false 走降级。
-- **坐标语义**：`TouchInjector.obtain` 与 `PuzzleSwipe.send` 用**屏幕绝对坐标**（系统管线要求）。改调用点时不要再减 `origin`，否则会偏移。
+- **坐标语义**：`TouchInjector.send` 统一收**屏幕绝对坐标**（系统管线要求）；降级 DIRECT 时由 `send` 内部 `offsetLocation` 换算回视图内坐标，调用方**不要再减 `origin`**。`PuzzleCaptchaHook.swipeView` 原本算的是视图内坐标，已先 `getLocationOnScreen` 换算成屏幕坐标再传入。
+- **排查要点**：`PuzzleSwipe.finish` 会打印「拖动结束：已递交/未递交（原因）」，任何中止（`WINDOW_UNAVAILABLE`/`DOWN_REJECTED`/`CANCELLED`）都会留痕；`begin` 的日志带「窗口就绪=」。若这两条都没有，说明 `PuzzleSwipe.start` 根本没被调用，问题在识别阶段（`PuzzleCaptchaSolver` 的「第N次识别成功，开始拖动」）而非注入层。
 - **物理属性**：压力按阶段 0.86→0.97→0.93→0.88 带 ±0.03 抖动，不再恒定 1.00；接触面积与压力正相关；`toolMajor/Minor` 30~46px 长短轴有差异；抬指压力 0、面积收缩。
 - **验证手段**：`PuzzleSwipe.watchAutoSwipe` / `reportAutoSwipe` 复用 `JS_WATCH`/`JS_TAIL`，拖动后把页面侧 `isTrusted`/`force`/`radiusX/Y`/帧间隔打进日志。日志里 `trusted=1` 说明系统级注入生效，`trusted=0` 说明已降级为 DIRECT。
 - **回退**：改造前方案备份在 `customizations/backup/`，回退步骤见该目录 `README.md`。

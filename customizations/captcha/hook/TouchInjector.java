@@ -147,6 +147,11 @@ final class TouchInjector {
             }
             markInstrumentationBroken("sendPointerSync 返回失败");
         }
+        // 降级为直接派发：dispatchTouchEvent 要的是“视图内坐标”，
+        // 而本方法约定入参是屏幕绝对坐标，这里换算回来，否则整条轨迹会偏移一个窗口位置。
+        int[] location = new int[2];
+        target.getLocationOnScreen(location);
+        event.offsetLocation(-location[0], -location[1]);
         try {
             return target.dispatchTouchEvent(event);
         } catch (Throwable failed) {
