@@ -22,15 +22,24 @@
 - 原因：`build-sesame-ag.yml` 用 `git merge upstream/dev -X theirs` 同步上游，源码树的直接改动会在冲突时被上游覆盖，因此迁移只能走构建时补丁。
 - 补丁分两类：新增文件放 `customizations/captcha/`（cp 落盘）；修改型文件（Log/Toast/TimeUtil/BaseModel/ApplicationHook/SmartSchedulerManager）在 apply.sh 内用锚点替换，锚点失效会显式报错。
 
-## 滑块/拼图验证的触摸注入（A+B 方案）
-- 派发统一走 `customizations/captcha/hook/TouchInjector.java`，**不要再直接 `view.dispatchTouchEvent`**：
-  - 优先 `Instrumentation.sendPointerSync`（系统输入管线，页面侧 `isTrusted=true`）；本进程内失败一次即 `markInstrumentationBroken` 永久降级 DIRECT，避免每次验证都白试。
-  - `sendPointerSync` 必须在主线程调用（内部会等待事件被消费），非主线程直接返回 false 走降级。
-- **坐标语义**：`TouchInjector.send` 统一收**屏幕绝对坐标**（系统管线要求）；降级 DIRECT 时由 `send` 内部 `offsetLocation` 换算回视图内坐标，调用方**不要再减 `origin`**。`PuzzleCaptchaHook.swipeView` 原本算的是视图内坐标，已先 `getLocationOnScreen` 换算成屏幕坐标再传入。
-- **排查要点**：`PuzzleSwipe.finish` 会打印「拖动结束：已递交/未递交（原因，方式=…）」，任何中止（`WINDOW_UNAVAILABLE`/`DOWN_REJECTED`/`CANCELLED`）都会留痕；`begin` 的日志带「窗口就绪=」。若这两条都没有，说明 `PuzzleSwipe.start` 根本没被调用，问题在识别阶段（`PuzzleCaptchaSolver` 的「第N次识别成功，开始拖动」）而非注入层。
-- **「滑块验证方式」条目**：风控日志里「⚠️ 风控命中 | 滑块/拼图验证」之后紧跟一条 `🖐️ 滑块验证方式 | 模拟真手指滑动（系统级注入）/旧方案直接派发 | 结果=✅成功/❌失败 | 模块/功能 | 原因 | 详情`。由 `RiskLog.recordSwipeMode(...)` 写入，数据来自 `PuzzleSwipe.takeReport()`（`SwipeReport.realFinger` 取 `TouchInjector.preferredChannel()==INSTRUMENTATION`）。**两处记录点必须成对调用**：`showResultToast`（验证弹窗）与 `reportManualForPage`（页面自带拼图），`takeReport()` 会清空，避免重复。日志文案一律中文，不要再往风控日志里塞 `INSTRUMENTATION`/`INPUT_FINISHED` 这类英文常量。
+## 滑块/拼图验证的触摸注入（root/Shizuku 优先）
+- 三档优先级：**root/Shizuku shell 注入 → `Instrumentation.sendPointerSync` → 本地直接派发（DIRECT）**。
+- **root/Shizuku 通道（`RootTouchBridge.java` + `RootSwipe.java`）**：hook 代码跑在目标应用进程，通过绑定 Sesame-AG 的 `CommandService`（`action=io.github.aoguai.sesameag.action.BIND_COMMAND_SERVICE`，`enforceTrustedCaller()` 已放行目标 uid）拿到 root/Shizuku shell，执行 `input` 命令注入。这是**唯一**能真正拿到 `isTrusted=true` 的路径。
+  - 绑定必须在主线程（`ServiceConnection` 回调也回主线程）；`exec` 在后台线程，靠 `ICallback` 的 `CountDownLatch` 同步等待。
+  - 注入命令**优先 `input swipe x1 y1 x2 y2 duration`**：单进程内完成 DOWN→MOVE→UP，`downTime` 一致，手势完整。**不要**默认用逐帧 `input motionevent`——每条命令是独立进程、`downTime` 各不相同，会被 InputManager 当作不同手势而丢弃 MOVE/UP。逐帧仅作 `input swipe` 失败后的回退（`RootSwipe` 已把轨迹抽稀到 8~14 帧，避免 fork 开销把总时长拖过 5 秒）。
+- **`Instrumentation.sendPointerSync` 已证伪，实际不可用**（`TouchInjector` 保留只为兼容）：
+  - `validateNotAppThread()` 禁止主线程调用，而 `PuzzleSwipe` 全程主线程 `postDelayed` → 一调即抛 `RuntimeException`，被 `catch (Throwable)` 吞掉降级；
+  - 且需要 `INJECT_EVENTS`（`signature|privileged`，仅系统应用/root/shell 持有），本项目 Manifest 未声明、也无无障碍服务。**不要再把它当作可用方案**。
+- **坐标语义**：`TouchInjector.send` 统一收**屏幕绝对坐标**；降级 DIRECT 时由 `send` 内部 `offsetLocation` 换算回视图内坐标，调用方**不要再减 `origin`**。`RootSwipe` 直接用屏幕绝对坐标喂 `input swipe`。
+- **排查要点**：`PuzzleSwipe.begin` 会打印「开始拖动，方式=模拟真手指（root/Shizuku 注入）| 旧方案直接派发」，`finish` 打印「拖动结束：已递交/未递交（原因，方式=…）」，任何中止（`WINDOW_UNAVAILABLE`/`DOWN_REJECTED`/`CANCELLED`/`ROOT_*`）都会留痕。若这两条都没有，说明 `PuzzleSwipe.start` 根本没被调用，问题在识别阶段（`PuzzleCaptchaSolver` 的「第N次识别成功，开始拖动」）而非注入层。`RootTouchBridge` 绑定失败会在日志留「RootTouchBridge」tag 的原因。
+- **「滑块验证方式」条目**：风控日志里「⚠️ 风控命中 | 滑块/拼图验证」之后紧跟一条 `🖐️ 滑块验证方式 | 模拟真手指滑动（root/Shizuku shell 注入）/旧方案直接派发（非真手指） | 结果=✅成功/❌失败 | 模块/功能 | 原因 | 详情`。由 `RiskLog.recordSwipeMode(...)` 写入，数据来自 `PuzzleSwipe.takeReport()`（`SwipeReport.realFinger` 取 `usedRoot || preferredChannel()==INSTRUMENTATION`）。**两处记录点必须成对调用**：`showResultToast`（验证弹窗）与 `reportManualForPage`（页面自带拼图），`takeReport()` 会清空，避免重复。日志文案一律中文，不要再往风控日志里塞 `INSTRUMENTATION`/`INPUT_FINISHED` 这类英文常量。
+- **ROOT 通道（当前唯一能拿到 `isTrusted=true` 的路径）**：`RootTouchBridge` 在目标进程内绑定本应用的 `CommandService`（action `io.github.aoguai.sesameag.action.BIND_COMMAND_SERVICE`），调 `ICommandService.executeCommand(cmd, ICallback)` 让主进程用 `SafeRootShell`/`ShizukuShell` 执行 shell；`RootSwipe` 把轨迹转成 `input swipe x1 y1 x2 y2 duration`。
+  - **必须优先 `input swipe`，不要先试逐帧 `input motionevent`**：`input motionevent` 每条命令是独立进程，`downTime` 各自生成，InputManager 可能当成不同手势而丢弃 MOVE/UP。`input swipe` 单进程内完成 DOWN→MOVE→UP，手势完整。
+  - 代价：`input swipe` 轨迹是**直线匀速**，拟人曲线（过冲/回正）在 root 通道上会丢失；DIRECT 通道仍保留完整物理属性。
+  - 绑定必须在主线程发起（`ServiceConnection` 回调也回主线程），`exec` 放后台线程，避免主线程 await 死锁。
+- **已证伪：`Instrumentation.sendPointerSync` 不可用**。它有两道硬前置：① `validateNotAppThread()` 禁止主线程调用（而注入必须在主线程以保证时序，直接抛 `RuntimeException`）；② 需要 `signature|privileged` 级的 `INJECT_EVENTS` 权限，本应用 Manifest 未声明、也无无障碍服务，普通应用永远拿不到。因此该通道**必然降级**，保留代码只为兼容极少数有权限的场景。
 - **物理属性**：压力按阶段 0.86→0.97→0.93→0.88 带 ±0.03 抖动，不再恒定 1.00；接触面积与压力正相关；`toolMajor/Minor` 30~46px 长短轴有差异；抬指压力 0、面积收缩。
-- **验证手段**：`PuzzleSwipe.watchAutoSwipe` / `reportAutoSwipe` 复用 `JS_WATCH`/`JS_TAIL`，拖动后把页面侧 `isTrusted`/`force`/`radiusX/Y`/帧间隔打进日志。日志里 `trusted=1` 说明系统级注入生效，`trusted=0` 说明已降级为 DIRECT。
+- **验证手段**：`PuzzleSwipe.watchAutoSwipe` / `reportAutoSwipe` 复用 `JS_WATCH`/`JS_TAIL`，拖动后把页面侧 `isTrusted`/`force`/`radiusX/Y`/帧间隔打进日志。日志里 `trusted=1` 说明真手指注入生效，`trusted=0` 说明走了 DIRECT。
 - **回退**：改造前方案备份在 `customizations/backup/`，回退步骤见该目录 `README.md`。
 - 本地无 Gradle，Java 语法用最小桩 `javac` 校验（`.polydev/stub/` 仅本地验证用，不要提交）。
 

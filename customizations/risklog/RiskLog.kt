@@ -115,9 +115,9 @@ object RiskLog {
      * 记录一次滑块/拼图验证的“执行方式与结果”。
      *
      * 紧跟在 {@link #record} 的滑块命中条目之后写入，让排查时一眼看出：
-     * 这次自动验证用的是「模拟真手指」（系统级注入）还是「旧方案直接派发」，以及最终成功还是失败。
+     * 这次自动验证用的是「模拟真手指」（root/Shizuku shell 注入）还是「旧方案直接派发」，以及最终成功还是失败。
      *
-     * @param realFinger 是否走系统级注入（true=模拟真手指，false=直接派发）
+     * @param realFinger 是否走系统输入管线（true=模拟真手指，false=直接派发）
      * @param success 自动验证是否通过
      * @param reason 结束原因（中文）
      * @param detail 轨迹规模等补充信息
@@ -134,7 +134,7 @@ object RiskLog {
         val builder = StringBuilder()
         builder.append("[").append(timeFormat.format(Date())).append("] ")
         builder.append("🖐️ 滑块验证方式 | ")
-        builder.append(if (realFinger) "模拟真手指滑动（系统级注入）" else "旧方案直接派发（非真手指）")
+        builder.append(if (realFinger) "模拟真手指滑动（root/Shizuku shell 注入）" else "旧方案直接派发（非真手指）")
         builder.append(" | 结果=").append(if (success) "✅ 滑动成功" else "❌ 滑动失败")
         builder.append(" | 模块=").append(context?.module ?: "未知模块")
         builder.append(" | 功能=").append(context?.flow ?: "未知功能")

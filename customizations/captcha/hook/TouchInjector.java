@@ -306,6 +306,7 @@ final class TouchInjector {
 
     /** 供诊断日志使用：当前设备/系统信息。 */
     static String describe() {
-        return "安卓版本=" + Build.VERSION.SDK_INT + " 通道=" + preferredChannel().name();
+        return "安卓版本=" + Build.VERSION.SDK_INT + " 通道="
+                + (preferredChannel() == Channel.INSTRUMENTATION ? "系统级注入" : "本地直接派发");
     }
 }

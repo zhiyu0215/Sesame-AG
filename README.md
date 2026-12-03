@@ -9,9 +9,16 @@
 
 ## 2026-12-02
 
+### `v0.2.8-20261202-root-swipe` · 滑块验证改走 root/Shizuku 真手指注入
+
+- **根因确认**：`Instrumentation.sendPointerSync` 需 `INJECT_EVENTS`（`signature|privileged`，普通应用拿不到）且禁止主线程调用，因此必然降级。原「系统级注入」方案不可行，移除该路径的优先地位
+- **新增 root/Shizuku 通道**：`RootTouchBridge`（hook 进程内绑定 `ICommandService`，`enforceTrustedCaller` 已允许目标应用 uid）+ `RootSwipe`（把轨迹转成 `input` 命令交给 `SafeRootShell`/`ShizukuShell` 执行），事件由系统注入，页面侧 `isTrusted=true`
+- **注入顺序**：`input swipe`（单进程内 DOWN→MOVE→UP，`downTime` 一致、手势完整）优先；失败回退逐帧 `input motionevent`（保留曲线轨迹，但每条命令 `downTime` 独立，可能被 InputManager 当作不同手势）；两者都不可用才回退旧方案直接派发
+- **日志体现通道**：`🖐️ 滑块验证方式 | 模拟真手指滑动（root/Shizuku shell 注入）/ 旧方案直接派发`，详情里追加「通道=root/Shizuku shell 注入」与轨迹帧数、计划时长
+
 ### `v0.2.8-20261202-swipe-mode-log` · 风控日志新增「滑块验证方式」条目
 
-- **新增风控日志条目**：`RiskLog.recordSwipeMode(...)` 紧接「风控命中 | 滑块/拼图验证」之后输出一条，中文直读：`🖐️ 滑块验证方式 | 模拟真手指滑动（系统级注入）/ 旧方案直接派发（非真手指） | 结果=✅ 滑动成功 / ❌ 滑动失败 | 模块=… | 功能=… | 原因=… | 详情=轨迹帧数…`
+- **新增风控日志条目**：`RiskLog.recordSwipeMode(...)` 紧接「风控命中 | 滑块/拼图验证」之后输出一条，中文直读：`🖐️ 滑块验证方式 | 模拟真手指滑动 / 旧方案直接派发（非真手指） | 结果=✅ 滑动成功 / ❌ 滑动失败 | 模块=… | 功能=… | 原因=… | 详情=轨迹帧数…`
 - **结果回传**：`PuzzleSwipe` 新增 `SwipeReport`（`realFinger`/`delivered`/`reason`/`detail`）与 `takeReport()`，`finish()` 时写入，`PuzzleCaptchaHook` 在两条滑块记录点（`showResultToast`、`reportManualForPage`）紧随命中条目写入并清空
 - **日志中文化**：`PuzzleSwipe` 的「开始拖动」「拖动结束」不再出现 `INSTRUMENTATION`/`DIRECT`/`INPUT_FINISHED` 等英文常量，改为「模拟真手指（系统级注入）/旧方案直接派发」「滑动轨迹已完整递交」等中文描述；`TouchInjector.describe()` 同步中文化
 

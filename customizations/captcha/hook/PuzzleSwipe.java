@@ -274,6 +274,8 @@ final class PuzzleSwipe {
         long downTime;
         boolean down;
         boolean done;
+        /** 本次是否走 root/Shizuku 的 shell 注入（true=真手指，false=旧方案直接派发）。 */
+        boolean usedRoot;
 
         Swipe(View target, float sx, float sy, float ex, float ey, long duration, float arc,
               Completion completion) {
@@ -304,11 +306,31 @@ final class PuzzleSwipe {
                 return;
             }
             target.getLocationOnScreen(origin);
-            boolean realFinger = TouchInjector.preferredChannel() == TouchInjector.Channel.INSTRUMENTATION;
-            Log.i("PuzzleSwipe", "开始拖动，方式=" + (realFinger ? "模拟真手指（系统级注入）" : "旧方案直接派发")
-                    + "（" + TouchInjector.describe() + " 窗口就绪=" + TouchInjector.windowReady(target) + "）");
+            usedRoot = RootSwipe.available(target.getContext());
+            Log.i("PuzzleSwipe", "开始拖动，方式="
+                    + (usedRoot ? "模拟真手指（root/Shizuku 注入）" : "旧方案直接派发")
+                    + "（" + (usedRoot ? "shell input 通道就绪" : TouchInjector.describe())
+                    + " 窗口就绪=" + TouchInjector.windowReady(target) + "）");
             watchAutoSwipe(target);
-            MAIN.postDelayed(this::startDown, 60L);
+            if (usedRoot) {
+                rootSwipe();
+            } else {
+                MAIN.postDelayed(this::startDown, 60L);
+            }
+        }
+
+        /** root/Shizuku：把轨迹交给 shell 的 input 命令执行，页面侧 isTrusted=true。 */
+        private void rootSwipe() {
+            downTime = SystemClock.uptimeMillis();
+            down = true;
+            java.util.List<float[]> list = new ArrayList<>();
+            for (float[] step : steps) {
+                list.add(step);
+            }
+            RootSwipe.swipe(target.getContext(), list, duration, (ok, reason) -> {
+                down = false;
+                finish(ok, ok ? "INPUT_FINISHED" : "ROOT_" + (reason == null ? "UNKNOWN" : reason));
+            });
         }
 
         private void startDown() {
@@ -375,8 +397,10 @@ final class PuzzleSwipe {
                 return;
             }
             done = true;
-            boolean realFinger = TouchInjector.preferredChannel() == TouchInjector.Channel.INSTRUMENTATION;
-            String detail = "轨迹帧数=" + (steps == null ? 0 : steps.length) + " 计划时长=" + duration + "ms";
+            boolean realFinger = usedRoot
+                    || TouchInjector.preferredChannel() == TouchInjector.Channel.INSTRUMENTATION;
+            String detail = "轨迹帧数=" + (steps == null ? 0 : steps.length) + " 计划时长=" + duration + "ms"
+                    + " 通道=" + (usedRoot ? "root/Shizuku shell 注入" : "本地直接派发");
             sLastReport = new SwipeReport(realFinger, success, reasonText(reason), detail);
             Log.i("PuzzleSwipe", "拖动结束：" + (success ? "已递交" : "未递交")
                     + "（" + reasonText(reason) + "，方式=" + (realFinger ? "模拟真手指" : "直接派发") + "）");
