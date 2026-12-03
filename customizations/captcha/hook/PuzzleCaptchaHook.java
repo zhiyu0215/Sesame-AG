@@ -1255,6 +1255,13 @@ public final class PuzzleCaptchaHook {
                 "页面拼图/滑动验证",
                 "自动验证未通过，已提示手动完成",
                 "页面拼图与本地滑动都未通过");
+        // 紧接命中条目之后补一条方式说明：这条路径是页面自带拼图，不走本地滑动。
+        PuzzleSwipe.SwipeReport report = PuzzleSwipe.takeReport();
+        if (report != null) {
+            RiskLog.recordSwipeMode(report.realFinger, false, report.reason, report.detail);
+        } else {
+            RiskLog.recordSwipeMode(false, false, "页面自带拼图，未使用本地滑动", null);
+        }
         Toast.show("自动验证未通过，请手动完成", true);
     }
 
@@ -1775,6 +1782,13 @@ public final class PuzzleCaptchaHook {
                 "验证弹窗自动验证",
                 success ? "已自动通过验证" : "自动验证未通过，已提示手动完成",
                 message);
+        // 紧接命中条目之后补一条“本次用的是哪种滑动方式、成功还是失败”，便于直观判断优化是否生效。
+        PuzzleSwipe.SwipeReport report = PuzzleSwipe.takeReport();
+        if (report != null) {
+            RiskLog.recordSwipeMode(report.realFinger, success, report.reason, report.detail);
+        } else {
+            RiskLog.recordSwipeMode(false, success, "本次未走本地滑动（页面自带拼图或已手动完成）", null);
+        }
         Toast.show(message, true);
     }
 

@@ -64,7 +64,8 @@ final class TouchInjector {
     /** 标记系统级注入不可用，后续统一走 DIRECT。 */
     static void markInstrumentationBroken(String reason) {
         if (INSTRUMENTATION_BROKEN.compareAndSet(false, true)) {
-            Log.i(TAG, "系统级注入不可用，降级为直接派发：" + reason);
+            Log.i(TAG, "模拟真手指注入不可用，本次起改用旧方案直接派发："
+                    + (reason == null ? "未知原因" : reason));
         }
     }
 
@@ -305,6 +306,6 @@ final class TouchInjector {
 
     /** 供诊断日志使用：当前设备/系统信息。 */
     static String describe() {
-        return "sdk=" + Build.VERSION.SDK_INT + " channel=" + preferredChannel().name();
+        return "安卓版本=" + Build.VERSION.SDK_INT + " 通道=" + preferredChannel().name();
     }
 }

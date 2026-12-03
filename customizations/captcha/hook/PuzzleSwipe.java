@@ -79,6 +79,58 @@ final class PuzzleSwipe {
     }
 
     /**
+     * 最近一次自动滑动的执行结果，供上层写入风控日志。
+     * 用中文描述，便于在「日志中心-技术排障-风控日志」里直接看懂。
+     */
+    static final class SwipeReport {
+        /** 是否真的用系统级注入（true=模拟真手指，false=旧方案直接派发）。 */
+        final boolean realFinger;
+        /** 触摸事件是否被页面接收。 */
+        final boolean delivered;
+        /** 结束原因，中文描述。 */
+        final String reason;
+        /** 轨迹规模等补充信息。 */
+        final String detail;
+
+        SwipeReport(boolean realFinger, boolean delivered, String reason, String detail) {
+            this.realFinger = realFinger;
+            this.delivered = delivered;
+            this.reason = reason;
+            this.detail = detail;
+        }
+    }
+
+    private static volatile SwipeReport sLastReport;
+
+    /** 取出并清空最近一次结果，避免重复记录。 */
+    static SwipeReport takeReport() {
+        SwipeReport report = sLastReport;
+        sLastReport = null;
+        return report;
+    }
+
+    /** 结束原因转成中文，日志里不再出现英文常量。 */
+    private static String reasonText(String reason) {
+        if (reason == null) {
+            return "未知原因";
+        }
+        switch (reason) {
+            case "INPUT_FINISHED":
+                return "滑动轨迹已完整递交";
+            case "INPUT_REJECTED":
+                return "页面未接收抬起事件";
+            case "DOWN_REJECTED":
+                return "按下未生效，页面没有接收触摸的控件";
+            case "WINDOW_UNAVAILABLE":
+                return "滑块窗口不可用或位置已变化";
+            case "CANCELLED":
+                return "被新的验证或页面切换打断";
+            default:
+                return reason;
+        }
+    }
+
+    /**
      * 诊断用：拖动前挂上只读监听，拖动后把“本次自动轨迹”在页面侧的特征读回来，
      * 重点看 isTrusted 是否为 1（系统级注入应为 1，直接派发恒为 0），
      * 以及 force / radiusX / radiusY 是否落在真手指区间。
@@ -252,7 +304,8 @@ final class PuzzleSwipe {
                 return;
             }
             target.getLocationOnScreen(origin);
-            Log.i("PuzzleSwipe", "开始拖动，注入通道=" + TouchInjector.preferredChannel().name()
+            boolean realFinger = TouchInjector.preferredChannel() == TouchInjector.Channel.INSTRUMENTATION;
+            Log.i("PuzzleSwipe", "开始拖动，方式=" + (realFinger ? "模拟真手指（系统级注入）" : "旧方案直接派发")
                     + "（" + TouchInjector.describe() + " 窗口就绪=" + TouchInjector.windowReady(target) + "）");
             watchAutoSwipe(target);
             MAIN.postDelayed(this::startDown, 60L);
@@ -322,7 +375,11 @@ final class PuzzleSwipe {
                 return;
             }
             done = true;
-            Log.i("PuzzleSwipe", "拖动结束：" + (success ? "已递交" : "未递交") + "（" + reason + "）");
+            boolean realFinger = TouchInjector.preferredChannel() == TouchInjector.Channel.INSTRUMENTATION;
+            String detail = "轨迹帧数=" + (steps == null ? 0 : steps.length) + " 计划时长=" + duration + "ms";
+            sLastReport = new SwipeReport(realFinger, success, reasonText(reason), detail);
+            Log.i("PuzzleSwipe", "拖动结束：" + (success ? "已递交" : "未递交")
+                    + "（" + reasonText(reason) + "，方式=" + (realFinger ? "模拟真手指" : "直接派发") + "）");
             if (down) {
                 // 手指还按着就结束：补一个 CANCEL，避免宿主以为一直按着
                 send(MotionEvent.ACTION_CANCEL, ex, ey, 1f);

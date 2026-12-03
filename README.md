@@ -9,6 +9,12 @@
 
 ## 2026-12-02
 
+### `v0.2.8-20261202-swipe-mode-log` · 风控日志新增「滑块验证方式」条目
+
+- **新增风控日志条目**：`RiskLog.recordSwipeMode(...)` 紧接「风控命中 | 滑块/拼图验证」之后输出一条，中文直读：`🖐️ 滑块验证方式 | 模拟真手指滑动（系统级注入）/ 旧方案直接派发（非真手指） | 结果=✅ 滑动成功 / ❌ 滑动失败 | 模块=… | 功能=… | 原因=… | 详情=轨迹帧数…`
+- **结果回传**：`PuzzleSwipe` 新增 `SwipeReport`（`realFinger`/`delivered`/`reason`/`detail`）与 `takeReport()`，`finish()` 时写入，`PuzzleCaptchaHook` 在两条滑块记录点（`showResultToast`、`reportManualForPage`）紧随命中条目写入并清空
+- **日志中文化**：`PuzzleSwipe` 的「开始拖动」「拖动结束」不再出现 `INSTRUMENTATION`/`DIRECT`/`INPUT_FINISHED` 等英文常量，改为「模拟真手指（系统级注入）/旧方案直接派发」「滑动轨迹已完整递交」等中文描述；`TouchInjector.describe()` 同步中文化
+
 ### `v0.2.8-20261202-touch-fix` · 修复注入层静默中止与降级坐标偏移
 
 - **修复静默中止**：`PuzzleSwipe.begin` 原先在 `windowReady` 为 false 时直接 `return` 且不留日志，导致滑块验证既不拖动也无任何输出。现改为不中止（交给 `send` 自动降级），并在日志中带出「窗口就绪=」
