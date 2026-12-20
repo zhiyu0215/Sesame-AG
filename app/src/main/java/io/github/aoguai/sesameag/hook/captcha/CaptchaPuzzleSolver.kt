@@ -293,8 +293,9 @@ internal object CaptchaPuzzleSolver {
             }
         }
         val hinted = hintDialog.get()
-        if (hinted != null && hinted.isShowing && hinted.window != null) {
-            val hintedWindow = hinted.window
+        // window 同样是 Java getter，取出来判空后再用。
+        val hintedWindow = if (hinted != null && hinted.isShowing) hinted.window else null
+        if (hintedWindow != null) {
             val decor = hintedWindow.decorView
             if (targets.none { it.root === decor }) targets.add(Target(decor, hintedWindow))
         }

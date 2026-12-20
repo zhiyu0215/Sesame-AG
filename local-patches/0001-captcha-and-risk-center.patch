@@ -1780,10 +1780,10 @@ index 00000000..d073eb28
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPuzzleSolver.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPuzzleSolver.kt
 new file mode 100644
-index 00000000..f3ab2fe7
+index 00000000..3279c8bc
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPuzzleSolver.kt
-@@ -0,0 +1,878 @@
+@@ -0,0 +1,879 @@
 +package io.github.aoguai.sesameag.hook.captcha
 +
 +import android.app.Activity
@@ -2079,8 +2079,9 @@ index 00000000..f3ab2fe7
 +            }
 +        }
 +        val hinted = hintDialog.get()
-+        if (hinted != null && hinted.isShowing && hinted.window != null) {
-+            val hintedWindow = hinted.window
++        // window 同样是 Java getter，取出来判空后再用。
++        val hintedWindow = if (hinted != null && hinted.isShowing) hinted.window else null
++        if (hintedWindow != null) {
 +            val decor = hintedWindow.decorView
 +            if (targets.none { it.root === decor }) targets.add(Target(decor, hintedWindow))
 +        }
