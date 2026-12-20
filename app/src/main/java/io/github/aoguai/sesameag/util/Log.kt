@@ -193,6 +193,22 @@ object Log {
         runtime(formatTaggedMessage(tag, msg))
     }
 
+    /**
+     * 风控中心：风控拦截、业务限流与验证码处理结果。
+     *
+     * 不镜像到「全部日志」，避免单次拖动产生的多条记录刷屏；
+     * 需要用户注意的结果由调用方额外写一条 [record]。
+     */
+    @JvmStatic
+    fun risk(msg: String) {
+        write(LogChannel.RISK, Severity.INFO, msg.replace("\r", "\\r").replace("\n", "\\n"))
+    }
+
+    @JvmStatic
+    fun risk(tag: String, msg: String) {
+        risk(formatTaggedMessage(tag, msg))
+    }
+
     @JvmStatic
     fun record(msg: String, type: Int = 1) {
         val taggedMessage = extractTaggedModuleMessage(msg)

@@ -24,6 +24,56 @@ object RpcOfflineRisk {
 
     private val riskKeywords = verificationKeywords + hardBlockKeywords + listOf("访问异常", "訪問異常")
 
+    /**
+     * 业务限流文案：服务端只是"当前拥挤"，稍后重试或换一条任务即可，不代表账号被风控。
+     *
+     * 刻意**不包含**「系统繁忙」——那更可能是真实故障，跳过会掩盖问题，
+     * 因此仍按原有风控流程处理。
+     */
+    private val businessLimitKeywords =
+        listOf("人数过多", "请稍后再试", "手速太快", "操作过于频繁")
+
+    /** 风控判定结果分类。 */
+    enum class RiskKind {
+        /** 硬拦截：账号被风控/需要验证，必须暂停。 */
+        HARD_BLOCK,
+
+        /** 业务限流：单条任务受限，跳过即可继续。 */
+        BUSINESS_LIMIT,
+
+        /** 与风控无关。 */
+        NONE,
+    }
+
+    /**
+     * 纯函数分类器，不依赖任何状态，便于直接单测。
+     *
+     * 1009 存在二义性：`当前参与人数过多` 是业务限流，而 `访问被拒绝` 是硬拦截，
+     * 因此必须先看文案、再回落到"看到 1009 就按历史行为处理"。
+     */
+    fun classify(
+        code: String,
+        message: String,
+    ): RiskKind {
+        val normalizedCode = code.trim()
+        val normalizedMessage = message.trim()
+        if (offlineModeCodes.contains(normalizedCode) || normalizedMessage.contains("离线模式")) {
+            return RiskKind.NONE
+        }
+        if (businessLimitKeywords.any { normalizedMessage.contains(it, ignoreCase = true) }) {
+            return RiskKind.BUSINESS_LIMIT
+        }
+        if (hasRiskKeyword(normalizedMessage)) {
+            return RiskKind.HARD_BLOCK
+        }
+        // 1009 且无已知文案：保持历史行为，按硬拦截处理。
+        if (directRiskCodes.contains(normalizedCode)) {
+            return RiskKind.HARD_BLOCK
+        }
+        return RiskKind.NONE
+    }
+
+
     /** 只用于本次真实响应；I07 的历史源错误不能归因到当前 RPC。 */
     fun isHardBlocked(jsonObject: JSONObject): Boolean {
         val code = extractCode(jsonObject).trim()
@@ -93,6 +143,13 @@ object RpcOfflineRisk {
             // 风控/验证(含滑块)命中时显式落错误日志，保留触发响应的原始线索，
             // 避免仅静默进入离线模式而在日志中查不到任何风控痕迹。
             Log.error(TAG, "命中风控/验证拦截，进入离线 | $detail")
+            RiskReport.report(
+                result = RiskReport.Result.PAUSED,
+                rpc = source,
+                code = code,
+                message = message,
+                note = "命中硬风控判定，进入离线冷却",
+            )
             ApplicationHookConstants.enterOffline(
                 ApplicationHookConstants.getOfflineCooldownMs(),
                 "auth_like",

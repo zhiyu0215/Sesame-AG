@@ -36,7 +36,7 @@ object CustomSettings {
         getModuleList()
     )
 
-    private fun getModuleList(): List<MapperEntity> {
+    fun getModuleList(): List<MapperEntity> {
         return listOf(
             SimpleEntity("antForest", "蚂蚁森林"),
             SimpleEntity("antForestPatrol", "保护地巡护"),

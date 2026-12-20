@@ -29,6 +29,7 @@ import io.github.aoguai.sesameag.entity.AlipayVersion
 import io.github.aoguai.sesameag.hook.Toast.show
 import io.github.aoguai.sesameag.hook.TokenHooker.start
 import io.github.aoguai.sesameag.hook.XposedEnv.processName
+import io.github.aoguai.sesameag.hook.captcha.PuzzleCaptchaHook
 import io.github.aoguai.sesameag.hook.internal.AlipayMiniMarkHelper
 import io.github.aoguai.sesameag.hook.internal.AuthCodeHelper
 import io.github.aoguai.sesameag.hook.internal.LocationHelper
@@ -298,6 +299,8 @@ class ApplicationHook {
                         AlipayMiniMarkHelper.init(classLoader!!)
                         LocationHelper.init(classLoader!!)
                         AuthCodeHelper.init(classLoader!!)
+                        // 自动验证（滑块/拼图）：弹窗拦截、页面驱动与后台验证入口。
+                        PuzzleCaptchaHook.install(classLoader!!)
 
                         initVersionInfo(packageName)
                         // Service 可能已在身份确认期间创建，补接被延后的初始化。

@@ -8,6 +8,7 @@ import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
 import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.util.CoroutineUtils
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
+import io.github.aoguai.sesameag.util.RiskSkipStore
 import io.github.aoguai.sesameag.util.TaskBlacklist
 import io.github.aoguai.sesameag.util.TimeUtil
 import kotlinx.coroutines.CancellationException
@@ -407,8 +408,15 @@ class TaskFlowEngine(
             val failureKey = if (confirmedUnchanged == false && failedAction.isNotBlank()) failedAction else key
             if (!failures.add(failureKey)) return
             val type = result.failureType ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
+            // 业务限流：开关打开且该模块被勾选时，首次即跳过并加入今日不再执行列表；
+            // 其余场景保持原有「停当前链路」处理，避免误伤真故障。
+            val businessLimitSkip = type == TaskRpcFailureType.BUSINESS_LIMIT &&
+                result.submissionStarted == false &&
+                confirmedUnchanged == null &&
+                RiskSkipStore.isModuleEnabledForSkip(adapter.moduleName)
             val decision = when {
                 result.stopCurrentRound || confirmedUnchanged == false -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
+                businessLimitSkip -> TaskFlowDecision.BLACKLIST
                 confirmedUnchanged == true -> TaskFlowDecision.BLACKLIST
                 type == TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW && result.code.isBlank() &&
                     result.submissionStarted != true -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
@@ -416,7 +424,12 @@ class TaskFlowEngine(
                     TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
                 else -> decideFailure(type)
             }
-            if (decision == TaskFlowDecision.BLACKLIST && identity != null && TimeUtil.getDateStr() == day) {
+            if (businessLimitSkip && failedAction.isNotBlank()) {
+                // 只记风控中心的「今日不再执行」，不写入任务黑名单：
+                // 业务限流不代表任务本身不可完成，语义与 TaskBlacklist 明确区分。
+                autoBlacklist.add(failedAction)
+                RiskSkipStore.markSkipped(adapter.moduleName, failedAction, item.title)
+            } else if (decision == TaskFlowDecision.BLACKLIST && identity != null && TimeUtil.getDateStr() == day) {
                 if (item.id.isNotBlank() && failedAction.isNotBlank()) AccountSessionCoordinator.withCurrentSession(identity) {
                     autoBlacklist.add(failedAction)
                     TaskBlacklist.addToBlacklist(adapter.moduleName, failedAction, item.title)
@@ -577,6 +590,9 @@ class TaskFlowEngine(
             if (confirmed > 0) adapter.logInfo("${adapter.flowName}[本批回查确认进展:$confirmed/${pending.size}]")
             pending.clear()
             autoBlacklist.addAll(TaskBlacklist.getBlacklist(adapter.moduleName))
+            // 业务限流跳过记录独立存放在风控中心的数据里，这里合并成同一份内存集合参与匹配，
+            // 保证当日同一业务动作只会撞一次接口。
+            autoBlacklist.addAll(RiskSkipStore.snapshotToday(adapter.moduleName))
 
             var refresh = false
             val waiting = linkedMapOf<String, Long>()

@@ -1,0 +1,232 @@
+name: Upstream Auto Build
+
+# 上游（Sesame-AG/Sesame-AG）有更新时自动构建，并带上 local-patches/ 里我们的修改。
+# 注意：GitHub 不会因为"上游仓库推送"而给 fork 发事件，所以用定时任务轮询上游，
+# 配合手动触发；两者都会实时拉取上游最新代码。
+
+on:
+  push:
+    branches:
+      - dev
+  schedule:
+    # 每天 UTC 19:10（北京时间 03:10）检查一次上游更新
+    - cron: "10 19 * * *"
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 构建类型（debug 不混淆，反射更安全；release 体积小）
+        type: choice
+        options:
+          - debug
+          - release
+        default: debug
+      upstream_ref:
+        description: 上游分支或提交（留空则用 dev）
+        type: string
+        default: ""
+
+env:
+  CI: "true"
+  JAVA_DISTRIBUTION: "oracle"
+  JAVA_VERSION: "17.0.1"
+  ANDROID_API_LEVEL: "37"
+  ANDROID_PLATFORM: "android-37.0"
+  ANDROID_BUILD_TOOLS: "37.0.0"
+  UPSTREAM_REPO: "Sesame-AG/Sesame-AG"
+  UPSTREAM_BRANCH: "dev"
+  BUILD_DIR: "build-tree"
+  STAGING_DIR: "app/build/outputs/apk/all"
+  SIGNED_DIR: "signed-apk"
+
+concurrency:
+  group: upstream-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: 检出本仓库（取 local-patches 与工作流）
+        uses: actions/checkout@v4
+        with:
+          path: patches-source
+          fetch-depth: 1
+
+      - name: 解析构建参数
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_type="${{ github.event.inputs.build_type }}"
+          [[ -n "${build_type}" ]] || build_type="debug"
+          upstream_ref="${{ github.event.inputs.upstream_ref }}"
+          [[ -n "${upstream_ref}" ]] || upstream_ref="${UPSTREAM_BRANCH}"
+          echo "BUILD_TYPE=${build_type}" >> "$GITHUB_ENV"
+          echo "UPSTREAM_REF=${upstream_ref}" >> "$GITHUB_ENV"
+          echo "构建类型: ${build_type}；上游: ${UPSTREAM_REPO}@${upstream_ref}"
+
+      - name: 拉取上游最新代码
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git clone --depth 1 --branch "${UPSTREAM_REF}" \
+            "https://github.com/${UPSTREAM_REPO}.git" "${BUILD_DIR}" 2>/dev/null; then
+            # 输入的是提交号而不是分支名时，先浅克隆再检出该提交
+            rm -rf "${BUILD_DIR}"
+            git init -q "${BUILD_DIR}"
+            cd "${BUILD_DIR}"
+            git remote add origin "https://github.com/${UPSTREAM_REPO}.git"
+            git fetch --depth 1 origin "${UPSTREAM_REF}"
+            git checkout -q FETCH_HEAD
+            cd ..
+          fi
+          cd "${BUILD_DIR}"
+          echo "上游提交: $(git rev-parse HEAD)"
+          echo "UPSTREAM_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: 应用 local-patches 中的修改
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${BUILD_DIR}"
+          shopt -s nullglob
+          patches=(../patches-source/local-patches/*.patch)
+          if [[ ${#patches[@]} -eq 0 ]]; then
+            echo "local-patches 中没有补丁，终止" >&2
+            exit 1
+          fi
+          applied=0
+          for patch in "${patches[@]}"; do
+            name="$(basename "${patch}")"
+            if git apply --whitespace=nowarn "${patch}"; then
+              echo "✅ ${name} 已干净应用"
+            elif git apply --3way --whitespace=nowarn "${patch}"; then
+              echo "⚠️ ${name} 经三方合并应用，请复核结果"
+            else
+              echo "❌ ${name} 应用失败：上游改动与补丁冲突" >&2
+              echo "请在本仓库合并上游后重新导出补丁（见 local-patches/README.md）" >&2
+              exit 1
+            fi
+            applied=$((applied + 1))
+          done
+          echo "PATCHES_APPLIED=${applied}" >> "$GITHUB_ENV"
+          echo "### 已应用 ${applied} 个补丁到上游 ${UPSTREAM_REPO}@$(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 设置 JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: ${{ env.JAVA_DISTRIBUTION }}
+          java-version: ${{ env.JAVA_VERSION }}
+          architecture: x64
+          check-latest: false
+          cache: gradle
+
+      - name: 设置 Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ""
+
+      - name: 安装 SDK 组件
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;${ANDROID_PLATFORM}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}"
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+
+      - name: 设置 Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          gradle-version: wrapper
+
+      - name: 编译
+        shell: bash
+        working-directory: ${{ env.BUILD_DIR }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          if [[ "${BUILD_TYPE}" == "release" ]]; then
+            task="assembleRelease"
+          else
+            task="assembleDebug"
+          fi
+          ./gradlew --no-daemon --stacktrace "${task}"
+          echo "APP_VERSION=$(sed -n 's/^appVersion=//p' gradle.properties | head -n1 | tr -d '\r')" >> "$GITHUB_ENV"
+
+      - name: 汇总待签名 APK
+        shell: bash
+        working-directory: ${{ env.BUILD_DIR }}
+        run: |
+          set -euo pipefail
+          rm -rf "${STAGING_DIR}"
+          mkdir -p "${STAGING_DIR}"
+          # 先收集清单再拷贝：暂存目录就在被搜索的树里，边找边拷会自我递归。
+          mapfile -t apks < <(find app/build/outputs/apk -maxdepth 2 -type f -name "*.apk" | sort)
+          if [[ ${#apks[@]} -eq 0 ]]; then
+            echo "没有找到 APK 产物" >&2
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            cp "${apk}" "${STAGING_DIR}/"
+          done
+          ls -l "${STAGING_DIR}"
+
+      - name: 用 seamag 密钥签名
+        id: sign
+        uses: ilharp/sign-android-release@v2
+        with:
+          releaseDir: ${{ env.BUILD_DIR }}/${{ env.STAGING_DIR }}
+          signingKey: ${{ secrets.ANDROID_SIGNING_KEY }}
+          keyAlias: ${{ secrets.ANDROID_KEY_ALIAS }}
+          keyStorePassword: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          keyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          buildToolsVersion: ${{ env.ANDROID_BUILD_TOOLS }}
+
+      - name: 收集签名产物
+        shell: bash
+        env:
+          SIGNED_FILES: ${{ steps.sign.outputs.signedFiles }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${SIGNED_DIR}"
+          IFS=':' read -r -a files <<< "${SIGNED_FILES}"
+          for file in "${files[@]}"; do
+            [[ -n "${file}" && -f "${file}" ]] || continue
+            cp "${file}" "${SIGNED_DIR}/"
+          done
+          ls -l "${SIGNED_DIR}"
+          if [[ -z "$(ls -A "${SIGNED_DIR}")" ]]; then
+            echo "签名产物为空" >&2
+            exit 1
+          fi
+
+      - name: 上传 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: sesame-ag-${{ env.BUILD_TYPE }}-${{ env.APP_VERSION }}-${{ env.UPSTREAM_SHA }}
+          path: ${{ env.SIGNED_DIR }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: 结果汇总
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## 上游自动构建"
+            echo
+            echo "- 上游: \`${UPSTREAM_REPO}@${UPSTREAM_REF}\` (\`${UPSTREAM_SHA}\`)"
+            echo "- 构建类型: \`${BUILD_TYPE}\`"
+            echo "- 应用补丁: \`${PATCHES_APPLIED:-0}\` 个"
+            echo "- 版本: \`${APP_VERSION:-<unknown>}\`"
+            echo "- 结论: ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -26,6 +26,7 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
 import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.Notify.updateRunningTaskOrder
+import io.github.aoguai.sesameag.util.RiskSkipStore
 import io.github.aoguai.sesameag.util.TimeUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -104,6 +105,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
             }
             if (isFirst) {
                 ApplicationHook.updateDay()
+                // 幂等地清空「今日不再执行」列表：只看存储里的 date 字段，
+                // 因此进程重启后再次进入也只会做一次"已经是今天"的空判断，不会误清。
+                RiskSkipStore.ensureToday()
                 resetCounters()
             }
 

@@ -6,6 +6,7 @@ import io.github.aoguai.sesameag.model.modelFieldExt.ChoiceModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.IntegerModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.IntegerModelField.MultiplyIntegerModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.SelectAndCountModelField
+import io.github.aoguai.sesameag.model.modelFieldExt.SelectModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.StringModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.TimePointListModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.TimeWindowListModelField
@@ -54,6 +55,9 @@ class BaseModel : Model() {
         modelFields.addField(errNotify) // 异常通知开关
         modelFields.addField(setMaxErrorCount) // 异常次数阈值
         modelFields.addField(customRpcScheduleEnable) // 自定义RPC(配置文件+定时执行)
+        modelFields.addField(autoSlideCaptchaEnabled) // 自动处理验证码（滑块/拼图）
+        modelFields.addField(businessLimitSkipEnabled) // 业务限流自动跳过
+        modelFields.addField(businessLimitSkipModules) // 业务限流自动跳过 | 生效功能
         modelFields.addField(debugMode) // 是否开启抓包调试模式
         modelFields.addField(logTotalSizeCapMb) // 日志归档总容量上限
         modelFields.addField(sendHookData) // 启用Hook数据转发
@@ -291,6 +295,34 @@ class BaseModel : Model() {
         val setMaxErrorCount: IntegerModelField =
             IntegerModelField("setMaxErrorCount", "异常次数阈值", 8).withDesc(
                 "网络或 RPC 连续异常达到该次数后进入离线冷却，并可结合异常通知提醒。",
+            )
+
+        /**
+         * 自动验证：滑块/拼图验证码自动完成。
+         */
+        val autoSlideCaptchaEnabled: BooleanModelField =
+            BooleanModelField("autoSlideCaptchaEnabled", "自动处理验证码", true).withDesc(
+                "检测到滑块/拼图验证时自动完成：优先字段直达提交，再走图像识别滑动兜底；H5 验证同样尝试。关闭后完全保留原生流程。",
+            )
+
+        /**
+         * 业务限流（如 1009「当前参与人数过多」）自动跳过。
+         */
+        val businessLimitSkipEnabled: BooleanModelField =
+            BooleanModelField("businessLimitSkipEnabled", "业务限流自动跳过", true).withDesc(
+                "遇到 1009「当前参与人数过多」等业务限流时，首次即跳过该条任务并加入今日不再执行列表，其它任务照常执行。关闭后维持原有行为：进入全局离线暂停。",
+            )
+
+        /**
+         * 允许自动跳过的功能范围；勾选表示开启，默认全选。
+         */
+        val businessLimitSkipModules: SelectModelField =
+            SelectModelField(
+                "businessLimitSkipModules",
+                "业务限流自动跳过 | 生效功能",
+                LinkedHashSet<String?>(CustomSettings.getModuleList().map { it.id }),
+                CustomSettings.getModuleList(),
+                "勾选表示该功能遇到业务限流时自动跳过该条目；未勾选的功能维持原有暂停行为。",
             )
 
         /**
