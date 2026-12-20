@@ -553,10 +553,10 @@ index 00000000..97577788
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaHistory.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaHistory.kt
 new file mode 100644
-index 00000000..077ec4b6
+index 00000000..1bfcffd2
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaHistory.kt
-@@ -0,0 +1,586 @@
+@@ -0,0 +1,587 @@
 +package io.github.aoguai.sesameag.hook.captcha
 +
 +import android.graphics.Bitmap
@@ -575,6 +575,7 @@ index 00000000..077ec4b6
 +import kotlin.math.max
 +import kotlin.math.min
 +import kotlin.math.roundToInt
++import kotlin.math.roundToLong
 +
 +/**
 + * 拼图历史库（算法之外的另外两条判断依据）：
@@ -1517,10 +1518,10 @@ index 00000000..e5cc0dd7
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPageHandler.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPageHandler.kt
 new file mode 100644
-index 00000000..526f708b
+index 00000000..d073eb28
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPageHandler.kt
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,256 @@
 +package io.github.aoguai.sesameag.hook.captcha
 +
 +import android.app.Activity
@@ -1757,7 +1758,8 @@ index 00000000..526f708b
 +        val maxEndX = screenWidth - 50f // 距离屏幕右边缘 50 像素
 +
 +        val endXOffset = random.nextInt(11) - 5 // -5 到 5
-+        var endX = containerRightEdge - SLIDE_END_MARGIN + endXOffset
++        // 终点全程用 Float 运算，与 SlideCoordinates 的字段类型保持一致。
++        var endX = (containerRightEdge - SLIDE_END_MARGIN + endXOffset).toFloat()
 +
 +        // 确保滑动终点不超过屏幕边界
 +        if (endX > maxEndX) {
@@ -1778,10 +1780,10 @@ index 00000000..526f708b
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPuzzleSolver.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPuzzleSolver.kt
 new file mode 100644
-index 00000000..87441f08
+index 00000000..f3ab2fe7
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPuzzleSolver.kt
-@@ -0,0 +1,875 @@
+@@ -0,0 +1,878 @@
 +package io.github.aoguai.sesameag.hook.captcha
 +
 +import android.app.Activity
@@ -2069,15 +2071,18 @@ index 00000000..87441f08
 +            targets.add(Target(top.window.decorView, top.window))
 +        }
 +        for (ref in CaptchaWindows.dialogs()) {
-+            val dialog = ref.get()
-+            if (dialog != null && dialog.isShowing && dialog.window != null) {
-+                targets.add(Target(dialog.window.decorView, dialog.window))
++            val dialog = ref.get() ?: continue
++            // Window 是 Java getter，先取局部量才能对 decorView 做智能转换。
++            val window = dialog.window
++            if (dialog.isShowing && window != null) {
++                targets.add(Target(window.decorView, window))
 +            }
 +        }
 +        val hinted = hintDialog.get()
 +        if (hinted != null && hinted.isShowing && hinted.window != null) {
-+            val decor = hinted.window.decorView
-+            if (targets.none { it.root === decor }) targets.add(Target(decor, hinted.window))
++            val hintedWindow = hinted.window
++            val decor = hintedWindow.decorView
++            if (targets.none { it.root === decor }) targets.add(Target(decor, hintedWindow))
 +        }
 +        return targets
 +    }
@@ -3050,10 +3055,10 @@ index 00000000..596d80ed
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSettings.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSettings.kt
 new file mode 100644
-index 00000000..71a981b0
+index 00000000..cee9a3a6
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSettings.kt
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +package io.github.aoguai.sesameag.hook.captcha
 +
 +import io.github.aoguai.sesameag.model.BaseModel
@@ -3066,7 +3071,8 @@ index 00000000..71a981b0
 +internal object CaptchaSettings {
 +
 +    val autoSlideEnabled: Boolean
-+        get() = runCatching { BaseModel.autoSlideCaptchaEnabled.value }.getOrDefault(true)
++        // 模型字段的值是 Boolean?，必须用 getOrNull 兜底而不是 getOrDefault。
++        get() = runCatching { BaseModel.autoSlideCaptchaEnabled.value }.getOrNull() ?: true
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSliderGeometry.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSliderGeometry.kt
 new file mode 100644
@@ -3208,10 +3214,10 @@ index 00000000..7657ff01
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSliderMatcherCore.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSliderMatcherCore.kt
 new file mode 100644
-index 00000000..03f7f2a3
+index 00000000..e52b2f85
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSliderMatcherCore.kt
-@@ -0,0 +1,850 @@
+@@ -0,0 +1,852 @@
 +package io.github.aoguai.sesameag.hook.captcha
 +
 +import java.util.Locale
@@ -3287,37 +3293,39 @@ index 00000000..03f7f2a3
 +        if (result == null) {
 +            result = estimate(width, height, sliderY, screenTop, reader, timeoutMs - used, sourceLeft, piece)
 +        }
++        // 后续分支都在 lambda 里回填结果，闭包捕获会让可空变量失去智能转换，这里转成非空局部量。
++        var current: Result = result ?: Result.failure("matching failed", elapsedMs(started))
 +        var remaining = timeoutMs - elapsedMs(started)
-+        if (!result.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
++        if (!current.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
 +            CaptchaTextureMatcherCore.estimateCompact(
 +                width, height, sliderY, screenTop, reader, remaining, sourceLeft, piece,
-+            )?.let { result = it }
++            )?.let { current = it }
 +        }
 +        remaining = timeoutMs - elapsedMs(started)
-+        if (!result.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
++        if (!current.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
 +            CaptchaTextureMatcherCore.estimateNarrow(
 +                width, height, sliderY, screenTop, reader, remaining, sourceLeft, piece,
-+            )?.let { result = it }
++            )?.let { current = it }
 +        }
 +        remaining = timeoutMs - elapsedMs(started)
-+        if (!result.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
++        if (!current.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
 +            CaptchaTextureMatcherCore.estimateLocalized(
 +                width, height, sliderY, screenTop, reader, remaining, sourceLeft, piece,
-+            )?.let { result = it }
++            )?.let { current = it }
 +        }
 +        remaining = timeoutMs - elapsedMs(started)
-+        if (!result.success && remaining > 0 && result.error.startsWith("ambiguous image match")) {
++        if (!current.success && remaining > 0 && current.error.startsWith("ambiguous image match")) {
 +            CaptchaOccludedContourMatcher.estimate(
 +                width, height, sliderY, screenTop, reader, remaining, sourceLeft,
-+            )?.let { result = it }
++            )?.let { current = it }
 +        }
 +        val elapsed = elapsedMs(started)
 +        if (elapsed >= timeoutMs) return Result.failure("matching timed out", elapsed)
-+        if (!result.success) return Result.failure(result.error, elapsed)
++        if (!current.success) return Result.failure(current.error, elapsed)
 +        return Result.success(
-+            result.displacement, result.peak, result.bestScore, result.method,
-+            result.searchTravel, elapsed, result.sourceLeft, result.sourceTop,
-+            result.targetLeft, result.targetTop, result.templateWidth, result.templateHeight,
++            current.displacement, current.peak, current.bestScore, current.method,
++            current.searchTravel, elapsed, current.sourceLeft, current.sourceTop,
++            current.targetLeft, current.targetTop, current.templateWidth, current.templateHeight,
 +        )
 +    }
 +
@@ -4064,7 +4072,7 @@ index 00000000..03f7f2a3
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSwipe.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSwipe.kt
 new file mode 100644
-index 00000000..a212f41c
+index 00000000..194586e3
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSwipe.kt
 @@ -0,0 +1,430 @@
@@ -4456,7 +4464,7 @@ index 00000000..a212f41c
 +                        x = endX
 +                        y = endY
 +                    }
-+                    steps.add(floatArrayOf(hold + times[i], x, y))
++                    steps.add(floatArrayOf((hold + times[i]).toFloat(), x, y))
 +                }
 +                return steps.toTypedArray()
 +            }
@@ -5085,7 +5093,7 @@ index 00000000..061ecf82
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/PuzzleCaptchaHook.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/PuzzleCaptchaHook.kt
 new file mode 100644
-index 00000000..6d40eb51
+index 00000000..218589c9
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/PuzzleCaptchaHook.kt
 @@ -0,0 +1,1152 @@
@@ -5378,12 +5386,12 @@ index 00000000..6d40eb51
 +     */
 +    private fun armPuzzleForPage(activity: Activity) {
 +        val decor = activity.window?.decorView ?: return
-+        val legacy = Runnable {
++        // armPassive 要的是 () -> Unit，不是 Runnable。
++        CaptchaPuzzleSolver.armPassive("XRiver页面") {
 +            val handled = runCatching { CaptchaPageHandler.handleActivity(activity) }.getOrDefault(false)
 +            Log.i(TAG, "本地滑动验证(页面): ${if (handled) "已触发" else "未发现滑动验证"}")
 +            if (!handled && CaptchaPuzzleSolver.sawPuzzle()) reportManualForPage()
 +        }
-+        CaptchaPuzzleSolver.armPassive("XRiver页面", legacy)
 +        if (decor.width <= 0 && decor.height <= 0) {
 +            Log.i(TAG, "XRiver 页面尚未布局，交由被动扫描处理")
 +        }
@@ -6664,7 +6672,7 @@ index 00000000..392ef43e
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/RiskSkipStore.kt b/app/src/main/java/io/github/aoguai/sesameag/util/RiskSkipStore.kt
 new file mode 100644
-index 00000000..c4ca2579
+index 00000000..77eff7e0
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/RiskSkipStore.kt
 @@ -0,0 +1,236 @@
@@ -6717,7 +6725,7 @@ index 00000000..c4ca2579
 +    // ------------------------------------------------------------------ 开关
 +
 +    fun isBusinessLimitSkipEnabled(): Boolean =
-+        runCatching { BaseModel.businessLimitSkipEnabled.value }.getOrDefault(true)
++        runCatching { BaseModel.businessLimitSkipEnabled.value }.getOrNull() ?: true
 +
 +    /** 勾选表示允许该模块自动跳过；未勾选维持原有暂停行为。 */
 +    fun isModuleEnabledForSkip(moduleName: String?): Boolean {

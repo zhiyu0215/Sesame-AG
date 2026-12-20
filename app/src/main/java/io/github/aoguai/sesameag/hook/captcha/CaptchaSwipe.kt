@@ -386,7 +386,7 @@ internal object CaptchaSwipe {
                         x = endX
                         y = endY
                     }
-                    steps.add(floatArrayOf(hold + times[i], x, y))
+                    steps.add(floatArrayOf((hold + times[i]).toFloat(), x, y))
                 }
                 return steps.toTypedArray()
             }

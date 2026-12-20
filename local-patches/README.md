@@ -22,17 +22,22 @@
 
 ## 如何更新补丁
 
-在本仓库工作区改完代码后，重新导出（会覆盖旧补丁）：
+在本仓库工作区改完代码后，重新导出（会覆盖旧补丁）。注意补丁必须相对**上游**生成——提交过自己的修改后，HEAD 已不再是上游，直接 `git diff` 只会得到增量。
 
 ```bash
 cd sesame-ag
+git remote add upstream https://github.com/Sesame-AG/Sesame-AG.git   # 只需一次
+git fetch upstream dev
+BASE=$(git merge-base upstream/dev HEAD)                              # 上游基点，即分叉处
 git add -A
-git diff --cached --binary -- . ':(exclude)local-patches' ':(exclude).github' \
+git diff --cached --binary "$BASE" -- . ':(exclude)local-patches' ':(exclude).github' \
   > local-patches/0001-captcha-and-risk-center.patch
 git reset
 ```
 
 > 必须排除 `local-patches`（否则补丁会把自己包进去）和 `.github`（CI 配置属于本仓库，不该重放到上游代码里）。
+> 导出后确认文件数正常（当前 33 个）：`grep -c '^diff --git' local-patches/0001-captcha-and-risk-center.patch`。
+> 如果这个数明显偏小，说明 `BASE` 取错了（拿到的是自己的提交而不是上游）。
 
 新增一组互相独立的改动时，建议用新编号文件（如 `0002-xxx.patch`），便于单独回退。
 

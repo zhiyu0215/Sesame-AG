@@ -73,37 +73,39 @@ internal object CaptchaSliderMatcherCore {
         if (result == null) {
             result = estimate(width, height, sliderY, screenTop, reader, timeoutMs - used, sourceLeft, piece)
         }
+        // 后续分支都在 lambda 里回填结果，闭包捕获会让可空变量失去智能转换，这里转成非空局部量。
+        var current: Result = result ?: Result.failure("matching failed", elapsedMs(started))
         var remaining = timeoutMs - elapsedMs(started)
-        if (!result.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
+        if (!current.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
             CaptchaTextureMatcherCore.estimateCompact(
                 width, height, sliderY, screenTop, reader, remaining, sourceLeft, piece,
-            )?.let { result = it }
+            )?.let { current = it }
         }
         remaining = timeoutMs - elapsedMs(started)
-        if (!result.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
+        if (!current.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
             CaptchaTextureMatcherCore.estimateNarrow(
                 width, height, sliderY, screenTop, reader, remaining, sourceLeft, piece,
-            )?.let { result = it }
+            )?.let { current = it }
         }
         remaining = timeoutMs - elapsedMs(started)
-        if (!result.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
+        if (!current.success && remaining > 0 && !Thread.currentThread().isInterrupted) {
             CaptchaTextureMatcherCore.estimateLocalized(
                 width, height, sliderY, screenTop, reader, remaining, sourceLeft, piece,
-            )?.let { result = it }
+            )?.let { current = it }
         }
         remaining = timeoutMs - elapsedMs(started)
-        if (!result.success && remaining > 0 && result.error.startsWith("ambiguous image match")) {
+        if (!current.success && remaining > 0 && current.error.startsWith("ambiguous image match")) {
             CaptchaOccludedContourMatcher.estimate(
                 width, height, sliderY, screenTop, reader, remaining, sourceLeft,
-            )?.let { result = it }
+            )?.let { current = it }
         }
         val elapsed = elapsedMs(started)
         if (elapsed >= timeoutMs) return Result.failure("matching timed out", elapsed)
-        if (!result.success) return Result.failure(result.error, elapsed)
+        if (!current.success) return Result.failure(current.error, elapsed)
         return Result.success(
-            result.displacement, result.peak, result.bestScore, result.method,
-            result.searchTravel, elapsed, result.sourceLeft, result.sourceTop,
-            result.targetLeft, result.targetTop, result.templateWidth, result.templateHeight,
+            current.displacement, current.peak, current.bestScore, current.method,
+            current.searchTravel, elapsed, current.sourceLeft, current.sourceTop,
+            current.targetLeft, current.targetTop, current.templateWidth, current.templateHeight,
         )
     }
 

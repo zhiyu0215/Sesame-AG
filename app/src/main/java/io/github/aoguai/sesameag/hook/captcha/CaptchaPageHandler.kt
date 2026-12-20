@@ -234,7 +234,8 @@ internal object CaptchaPageHandler {
         val maxEndX = screenWidth - 50f // 距离屏幕右边缘 50 像素
 
         val endXOffset = random.nextInt(11) - 5 // -5 到 5
-        var endX = containerRightEdge - SLIDE_END_MARGIN + endXOffset
+        // 终点全程用 Float 运算，与 SlideCoordinates 的字段类型保持一致。
+        var endX = (containerRightEdge - SLIDE_END_MARGIN + endXOffset).toFloat()
 
         // 确保滑动终点不超过屏幕边界
         if (endX > maxEndX) {

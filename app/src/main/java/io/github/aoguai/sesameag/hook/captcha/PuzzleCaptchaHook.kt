@@ -287,12 +287,12 @@ internal object PuzzleCaptchaHook {
      */
     private fun armPuzzleForPage(activity: Activity) {
         val decor = activity.window?.decorView ?: return
-        val legacy = Runnable {
+        // armPassive 要的是 () -> Unit，不是 Runnable。
+        CaptchaPuzzleSolver.armPassive("XRiver页面") {
             val handled = runCatching { CaptchaPageHandler.handleActivity(activity) }.getOrDefault(false)
             Log.i(TAG, "本地滑动验证(页面): ${if (handled) "已触发" else "未发现滑动验证"}")
             if (!handled && CaptchaPuzzleSolver.sawPuzzle()) reportManualForPage()
         }
-        CaptchaPuzzleSolver.armPassive("XRiver页面", legacy)
         if (decor.width <= 0 && decor.height <= 0) {
             Log.i(TAG, "XRiver 页面尚未布局，交由被动扫描处理")
         }

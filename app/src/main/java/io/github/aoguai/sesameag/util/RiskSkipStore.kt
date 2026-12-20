@@ -47,7 +47,7 @@ object RiskSkipStore {
     // ------------------------------------------------------------------ 开关
 
     fun isBusinessLimitSkipEnabled(): Boolean =
-        runCatching { BaseModel.businessLimitSkipEnabled.value }.getOrDefault(true)
+        runCatching { BaseModel.businessLimitSkipEnabled.value }.getOrNull() ?: true
 
     /** 勾选表示允许该模块自动跳过；未勾选维持原有暂停行为。 */
     fun isModuleEnabledForSkip(moduleName: String?): Boolean {

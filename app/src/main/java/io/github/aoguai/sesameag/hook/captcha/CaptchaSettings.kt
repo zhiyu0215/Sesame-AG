@@ -10,5 +10,6 @@ import io.github.aoguai.sesameag.model.BaseModel
 internal object CaptchaSettings {
 
     val autoSlideEnabled: Boolean
-        get() = runCatching { BaseModel.autoSlideCaptchaEnabled.value }.getOrDefault(true)
+        // 模型字段的值是 Boolean?，必须用 getOrNull 兜底而不是 getOrDefault。
+        get() = runCatching { BaseModel.autoSlideCaptchaEnabled.value }.getOrNull() ?: true
 }

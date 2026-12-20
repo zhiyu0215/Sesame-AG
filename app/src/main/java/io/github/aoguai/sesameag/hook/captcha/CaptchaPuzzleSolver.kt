@@ -285,15 +285,18 @@ internal object CaptchaPuzzleSolver {
             targets.add(Target(top.window.decorView, top.window))
         }
         for (ref in CaptchaWindows.dialogs()) {
-            val dialog = ref.get()
-            if (dialog != null && dialog.isShowing && dialog.window != null) {
-                targets.add(Target(dialog.window.decorView, dialog.window))
+            val dialog = ref.get() ?: continue
+            // Window 是 Java getter，先取局部量才能对 decorView 做智能转换。
+            val window = dialog.window
+            if (dialog.isShowing && window != null) {
+                targets.add(Target(window.decorView, window))
             }
         }
         val hinted = hintDialog.get()
         if (hinted != null && hinted.isShowing && hinted.window != null) {
-            val decor = hinted.window.decorView
-            if (targets.none { it.root === decor }) targets.add(Target(decor, hinted.window))
+            val hintedWindow = hinted.window
+            val decor = hintedWindow.decorView
+            if (targets.none { it.root === decor }) targets.add(Target(decor, hintedWindow))
         }
         return targets
     }
