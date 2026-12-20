@@ -43,7 +43,8 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  # 发布 Release 需要写权限；读取仓库本身不需要额外授权
+  contents: write
 
 jobs:
   build:
@@ -217,6 +218,58 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: 发布到 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          # 固定标签，每次构建覆盖同一份 Release，避免每天定时任务刷出一堆 tag
+          tag="${BUILD_TYPE}-latest"
+          title="最新构建（上游 ${UPSTREAM_REF} ${UPSTREAM_SHA}）"
+          shopt -s nullglob
+          apks=("${SIGNED_DIR}"/*.apk)
+          if [[ ${#apks[@]} -eq 0 ]]; then
+            echo "没有可发布的 APK" >&2
+            exit 1
+          fi
+          # 文件名带上版本和上游提交，多次构建才分得清
+          staging="$(mktemp -d)"
+          for apk in "${apks[@]}"; do
+            cp "${apk}" "${staging}/${APP_VERSION}-${UPSTREAM_SHA}-$(basename "${apk}")"
+          done
+          notes="$(mktemp)"
+          {
+            echo "由 GitHub Actions 自动构建：上游 \`${UPSTREAM_REPO}\` 的代码 + 本仓库的 ${PATCHES_APPLIED:-0} 个补丁。"
+            echo
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 上游 | \`${UPSTREAM_REPO}@${UPSTREAM_REF}\` (\`${UPSTREAM_SHA}\`) |"
+            echo "| 版本 | \`${APP_VERSION}\` |"
+            echo "| 构建类型 | \`${BUILD_TYPE}\` |"
+            echo "| 构建时间 | ${BUILD_TIME} |"
+            echo "| 触发方式 | \`${GITHUB_EVENT_NAME}\` |"
+            echo
+            echo "安装：任选一个 APK，不确定选 \`universal\`。签名已更换，安装前请先卸载旧版。"
+          } > "${notes}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            # 先清空旧资产，保证 Release 里只有本次构建的产物
+            while IFS= read -r name; do
+              [[ -n "${name}" ]] || continue
+              gh release delete-asset "${tag}" "${name}" --yes >/dev/null
+            done < <(gh release view "${tag}" --json assets --jq '.assets[].name')
+            gh release edit "${tag}" --title "${title}" --notes-file "${notes}"
+          else
+            gh release create "${tag}" --title "${title}" --notes-file "${notes}" --target "${GITHUB_SHA}"
+          fi
+          gh release upload "${tag}" "${staging}"/*.apk --clobber
+          release_url="$(gh release view "${tag}" --json url --jq .url)"
+          echo "RELEASE_URL=${release_url}" >> "$GITHUB_ENV"
+          echo "### ✅ 已发布：${release_url}" >> "$GITHUB_STEP_SUMMARY"
+          ls -l "${staging}"
+
       - name: 结果汇总
         if: always()
         shell: bash
@@ -228,5 +281,6 @@ jobs:
             echo "- 构建类型: \`${BUILD_TYPE}\`"
             echo "- 应用补丁: \`${PATCHES_APPLIED:-0}\` 个"
             echo "- 版本: \`${APP_VERSION:-<unknown>}\`"
+            echo "- Release: ${RELEASE_URL:-<未发布>}"
             echo "- 结论: ${{ job.status }}"
           } >> "$GITHUB_STEP_SUMMARY"
