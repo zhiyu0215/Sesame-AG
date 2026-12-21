@@ -232,9 +232,12 @@ jobs:
         run: |
           set -euo pipefail
           BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          LOCAL_SHA="${GITHUB_SHA:0:7}"
           # 固定标签，每次构建覆盖同一份 Release，避免每天定时任务刷出一堆 tag
           tag="${BUILD_TYPE}-latest"
-          title="最新构建（上游 ${UPSTREAM_REF} ${UPSTREAM_SHA}）"
+          # 标题必须带「构建时间 + 本仓库提交」：只写上游 SHA 时，上游不动标题就不动，
+          # 加上 APK 文件名格式固定，Release 页看起来和上次完全一样，会被当成没有新包。
+          title="最新构建 ${BUILD_TIME} · 本仓库 ${LOCAL_SHA} · 上游 ${UPSTREAM_SHA}"
           shopt -s nullglob
           apks=("${SIGNED_DIR}"/*.apk)
           if [[ ${#apks[@]} -eq 0 ]]; then
@@ -263,6 +266,7 @@ jobs:
             echo "| 项目 | 值 |"
             echo "| --- | --- |"
             echo "| 上游 | \`${UPSTREAM_REPO}@${UPSTREAM_REF}\` (\`${UPSTREAM_SHA}\`) |"
+            echo "| 本仓库提交 | \`${LOCAL_SHA}\` |"
             echo "| 版本 | \`${APP_VERSION}\` |"
             echo "| 构建类型 | \`${BUILD_TYPE}\` |"
             echo "| 构建时间 | ${BUILD_TIME} |"
