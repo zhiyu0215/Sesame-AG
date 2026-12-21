@@ -162,6 +162,12 @@ jobs:
           fi
           ./gradlew --no-daemon --stacktrace "${task}"
           echo "APP_VERSION=$(sed -n 's/^appVersion=//p' gradle.properties | head -n1 | tr -d '\r')" >> "$GITHUB_ENV"
+          # 软件名称直接取宿主工程的 app_name，上游改名时产物名跟着变
+          app_name="$(sed -n 's/.*<string name="app_name">\([^<]*\)<\/string>.*/\1/p' \
+            app/src/main/res/values/strings.xml | head -n1)"
+          [[ -n "${app_name}" ]] || app_name="Sesame-AG"
+          echo "APP_NAME=${app_name}" >> "$GITHUB_ENV"
+          echo "软件名称: ${app_name}"
 
       - name: 汇总待签名 APK
         shell: bash
@@ -213,7 +219,7 @@ jobs:
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
-          name: sesame-ag-${{ env.BUILD_TYPE }}-${{ env.APP_VERSION }}-${{ env.UPSTREAM_SHA }}
+          name: ${{ env.APP_NAME }}-${{ env.APP_VERSION }}-${{ env.BUILD_TYPE }}-${{ env.UPSTREAM_SHA }}
           path: ${{ env.SIGNED_DIR }}
           if-no-files-found: error
           retention-days: 90
@@ -235,10 +241,20 @@ jobs:
             echo "没有可发布的 APK" >&2
             exit 1
           fi
-          # 文件名带上版本和上游提交，多次构建才分得清
+          # 命名规则：软件名称-版本号-架构.apk（架构从 Gradle 产物名解析）
           staging="$(mktemp -d)"
           for apk in "${apks[@]}"; do
-            cp "${apk}" "${staging}/${APP_VERSION}-${UPSTREAM_SHA}-$(basename "${apk}")"
+            base="$(basename "${apk}")"
+            abi="universal"
+            case "${base}" in
+              *-arm64-v8a-*) abi="arm64-v8a" ;;
+              *-armeabi-v7a-*) abi="armeabi-v7a" ;;
+              *-x86_64-*) abi="x86_64" ;;
+              *-x86-*) abi="x86" ;;
+            esac
+            target="${APP_NAME}-${APP_VERSION}-${abi}.apk"
+            echo "重命名: ${base} -> ${target}"
+            cp "${apk}" "${staging}/${target}"
           done
           notes="$(mktemp)"
           {
