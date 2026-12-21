@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.aoguai.sesameag.BuildConfig
 import io.github.aoguai.sesameag.data.AppRelease
+import io.github.aoguai.sesameag.data.General
 import io.github.aoguai.sesameag.ui.viewmodel.UpdateViewModel
 import io.github.aoguai.sesameag.util.ApkInstaller
 import java.util.Locale
@@ -94,7 +95,10 @@ fun UpdateScreen(
 
                 vm.checkError != null -> TipsCard(
                     title = "获取最新版本失败",
-                    body = vm.checkError.orEmpty(),
+                    // 除了原因，再给一条不依赖本页网络的兜底路径，浏览器能打开就能装。
+                    body = vm.checkError.orEmpty() +
+                        "\n\n也可以在浏览器打开下面地址手动下载：\n" +
+                        "${General.PROJECT_HOMEPAGE_URL}/releases",
                     actionText = "重试",
                     onAction = { vm.check() },
                 )

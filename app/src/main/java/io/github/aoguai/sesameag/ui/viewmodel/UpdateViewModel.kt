@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.aoguai.sesameag.data.AppRelease
 import io.github.aoguai.sesameag.data.AppUpdateRepository
+import io.github.aoguai.sesameag.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -57,7 +58,10 @@ class UpdateViewModel : ViewModel() {
                 progress = 0f
                 downloadError = null
             }.onFailure {
-                checkError = it.message ?: it.javaClass.simpleName
+                val reason = it.message ?: it.javaClass.simpleName
+                // 错误卡只有几行，完整原因同步进系统日志，便于排查是限频还是网络不通。
+                Log.system("Update", "查询最新版本失败：${it.javaClass.simpleName}: $reason")
+                checkError = reason
             }
             checkedOnce = true
             isChecking = false

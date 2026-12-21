@@ -174,19 +174,19 @@ fun MoreContent(
             )
         }
         item {
-            SettingsItem(
-                title = "版本 ${BuildConfig.VERSION_NAME}",
-                subtitle = "构建 ${BuildConfig.BUILD_DATE} ${BuildConfig.BUILD_TIME}",
-                icon = Icons.Outlined.Info,
-            )
-        }
-        item {
-            // 应用更新：进页面后自动查最新 Release，可下载并直接安装
+            // 应用更新放在版本号上方：更新是主动操作，版本号只是只读信息，放前面更容易点到。
             SettingsItem(
                 title = "应用更新",
                 subtitle = "检查最新版本、查看更新日志、下载并安装",
                 icon = Icons.Outlined.SystemUpdate,
                 onClick = onOpenAppUpdate,
+            )
+        }
+        item {
+            SettingsItem(
+                title = "版本 ${BuildConfig.VERSION_NAME}",
+                subtitle = "构建 ${BuildConfig.BUILD_DATE} ${BuildConfig.BUILD_TIME}",
+                icon = Icons.Outlined.Info,
             )
         }
 

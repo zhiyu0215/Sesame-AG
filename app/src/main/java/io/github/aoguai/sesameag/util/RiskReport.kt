@@ -110,36 +110,12 @@ object RiskReport {
         appendField("代码", code)
         appendField("内容", message)
         appendField("任务", item)
-        appendField("说明", trimNote(note, result.displayName))
+        appendField("说明", note)
 
         if (BuildConfig.DEBUG) {
             appendField("接口", rpc)
             appendField("调用", caller)
         }
-    }
-
-    /**
-     * 说明字段去重。
-     *
-     * 调用方常把结论一起写进 note（如「命中风控，跳过该任务并继续下一条」），
-     * 与「结果」字段重复。这里按中文标点分段，丢掉与结论几乎逐字重合的段落，
-     * 只保留像「命中风控」「业务限流」这类真正额外的信息；全部重合时整段省略。
-     */
-    private fun trimNote(note: String?, resultText: String): String? {
-        val raw = note?.trim().orEmpty()
-        if (raw.isEmpty()) return null
-        val resultChars = resultText.filter { it.isLetterOrDigit() }.toSet()
-        if (resultChars.isEmpty()) return raw
-        val kept = raw
-            .split('，', ',', '。', '；', ';', '、', '|')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .filterNot { part ->
-                val chars = part.filter { it.isLetterOrDigit() }
-                // 90% 以上的字都出现在结论里，视为同一句话的另一种说法。
-                chars.isNotEmpty() && chars.count { it in resultChars }.toDouble() / chars.size >= 0.9
-            }
-        return kept.joinToString("，").ifEmpty { null }
     }
 
     /**
