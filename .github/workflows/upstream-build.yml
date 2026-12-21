@@ -170,7 +170,10 @@ jobs:
             task="assembleDebug"
           fi
           ./gradlew --no-daemon --stacktrace "${task}"
-          echo "APP_VERSION=$(sed -n 's/^appVersion=//p' gradle.properties | head -n1 | tr -d '\r')" >> "$GITHUB_ENV"
+          # $GITHUB_ENV 里的变量要到下一个 step 才可见，本 step 内必须先用 shell 变量接住，
+          # 否则在 set -u 下引用 APP_VERSION 会直接 "unbound variable" 退出（编译其实已成功）。
+          app_version="$(sed -n 's/^appVersion=//p' gradle.properties | head -n1 | tr -d '\r')"
+          [[ -n "${app_version}" ]] || app_version="0.0.0"
           # 软件名称直接取宿主工程的 app_name，上游改名时产物名跟着变
           app_name="$(sed -n 's/.*<string name="app_name">\([^<]*\)<\/string>.*/\1/p' \
             app/src/main/res/values/strings.xml | head -n1)"
@@ -178,11 +181,12 @@ jobs:
           # 版本号 = 上游 appVersion + 构建日期（北京时间），不含 debug 字样
           build_date="$(TZ='Asia/Shanghai' date '+%Y%m%d')"
           build_hm="$(TZ='Asia/Shanghai' date '+%H%M')"
+          echo "APP_VERSION=${app_version}" >> "$GITHUB_ENV"
           echo "APP_NAME=${app_name}" >> "$GITHUB_ENV"
           echo "BUILD_DATE=${build_date}" >> "$GITHUB_ENV"
-          echo "VERSION=${APP_VERSION}-${build_date}" >> "$GITHUB_ENV"
-          echo "RELEASE_TAG=v${APP_VERSION}-${build_date}-${build_hm}" >> "$GITHUB_ENV"
-          echo "软件名称: ${app_name}；版本: ${APP_VERSION}-${build_date}"
+          echo "VERSION=${app_version}-${build_date}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=v${app_version}-${build_date}-${build_hm}" >> "$GITHUB_ENV"
+          echo "软件名称: ${app_name}；版本: ${app_version}-${build_date}"
 
       - name: 汇总待签名 APK
         shell: bash
