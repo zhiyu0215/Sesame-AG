@@ -4559,14 +4559,14 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                     code = code,
                 )
                 tryKey?.let(forestTaskTryCount::remove)
-                Log.error(TAG, "森林任务[$taskTitle] classification=UNSUPPORTED_NO_CLOSURE decision=BLACKLIST reason=无法由当前业务动作完成 $detail")
+                Log.error(TAG, "森林任务[$taskTitle] 不支持RPC，已加入黑名单")
                 false
             }
 
             TaskRpcFailureType.NON_RETRYABLE_INVALID -> {
                 blacklistClassifiedForestTask(taskType, code)
                 tryKey?.let(forestTaskTryCount::remove)
-                Log.error(TAG, "森林任务[$taskTitle] classification=NON_RETRYABLE_INVALID decision=BLACKLIST $detail")
+                Log.error(TAG, "森林任务[$taskTitle] 不可重试，已加入当日黑名单")
                 false
             }
 

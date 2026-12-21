@@ -85,6 +85,7 @@ import io.github.aoguai.sesameag.util.PermissionUtil.checkBatteryPermissions
 import io.github.aoguai.sesameag.util.TimeTriggerEvaluator
 import io.github.aoguai.sesameag.util.TimeTriggerParser
 import io.github.aoguai.sesameag.util.TimeUtil
+import io.github.aoguai.sesameag.util.SessionWakeLock
 import io.github.aoguai.sesameag.util.WakeLockManager
 import io.github.aoguai.sesameag.util.WorkflowRootGuard
 import io.github.aoguai.sesameag.util.friend.FriendRepository
@@ -1107,11 +1108,14 @@ class ApplicationHook {
             }
 
         // --- 辅助方法 ---
-        private fun ensureScheduler() {
-            if (appContext != null) {
-                UnifiedScheduler.initialize(appContext!!)
-            }
-        }
+         private fun ensureScheduler() {
+             if (appContext != null) {
+                 UnifiedScheduler.initialize(appContext!!)
+                 // 存活锁：宿主一初始化就持锁并定期续期，避免进程在后台被冻结后
+                 // 连定时器都停掉（那样执行期的锁永远拿不到）。
+                 SessionWakeLock.acquire(appContext!!)
+             }
+         }
 
         fun deoptimizeClass(c: Class<*>) {
             for (m in c.getDeclaredMethods()) {

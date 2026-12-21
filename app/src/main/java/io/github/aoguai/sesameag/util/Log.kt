@@ -162,6 +162,11 @@ object Log {
 
 
     private fun write(channel: LogChannel, severity: Severity, msg: String, type: Int = 1) {
+        // 黑名单是独立通道：只写自己的文件，绝不镜像进「全部日志」或「风控中心」。
+        if (channel == LogChannel.BLACKLIST) {
+            logRaw(channel, severity, msg)
+            return
+        }
         if (channel.mirrorToRecord && type == 1) {
             val recordMsg = recordMessageForChannel(channel, msg)
             logRaw(LogChannel.RECORD, Severity.INFO, recordMsg)

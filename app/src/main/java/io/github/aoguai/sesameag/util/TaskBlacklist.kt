@@ -194,7 +194,7 @@ object TaskBlacklist {
     ) {
         if (moduleName.isNullOrBlank() || taskId.isBlank()) return
         if (addBlacklistEntry(moduleName, taskId)) {
-            Log.record(TAG, "模块[$moduleName]任务[${taskTitle.ifBlank { taskId }}]已加入当日自动黑名单 taskId=$taskId")
+            Log.blacklist("➕ 当日 | $moduleName | ${taskTitle.ifBlank { taskId }}")
         }
     }
 

@@ -160,17 +160,18 @@ object UnsupportedTaskStore {
             added -> {
                 persist()
                 Log.blacklist(
-                    "➕ 加入长期黑名单 | 模块=$module | 任务=${displayTitle.ifBlank { key }} | 任务键=$key | " +
-                        "原因=$reason" +
-                        (if (!code.isNullOrBlank()) " | code=$code" else "") +
-                        (if (!rpc.isNullOrBlank()) " | rpc=$rpc" else "") +
-                        (if (!detail.isNullOrBlank()) " | 详情=$detail" else "") +
-                        " | 处理结果=之后每次执行都跳过该任务（可在设置里取消勾选恢复）",
+                    buildString {
+                        append("➕ ").append(module).append(" | ").append(displayTitle.ifBlank { key })
+                        append(" | 原因=").append(reason)
+                        if (!code.isNullOrBlank()) append(" | code=").append(code)
+                        if (!rpc.isNullOrBlank()) append(" | rpc=").append(rpc)
+                        if (!detail.isNullOrBlank()) append(" | ").append(detail.take(120))
+                    },
                 )
             }
 
             capped && capWarned.add(module) -> {
-                Log.blacklist("⚠️ 模块[$module]长期黑名单已达上限 $MODULE_CAP 条，仍会跳过但不再新增记录")
+                Log.blacklist("⚠️ $module 长期黑名单已达上限 $MODULE_CAP 条，仍会跳过但不再新增")
             }
         }
         return added

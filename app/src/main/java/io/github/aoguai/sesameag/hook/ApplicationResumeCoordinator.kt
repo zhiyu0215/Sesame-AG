@@ -6,6 +6,7 @@ import io.github.aoguai.sesameag.task.ModelTask
 import io.github.aoguai.sesameag.util.Log.record
 import io.github.aoguai.sesameag.util.Notify
 import io.github.aoguai.sesameag.util.Notify.updateRunningStatus
+import io.github.aoguai.sesameag.util.SessionWakeLock
 
 internal object ApplicationResumeCoordinator {
     private const val TAG = ApplicationHook.TAG
@@ -93,6 +94,8 @@ internal object ApplicationResumeCoordinator {
     fun tryRecoverOffline(resumeSource: String): Boolean {
         // 用户回到目标应用的时机同时探测通知权限补授权，自愈常驻通知
         Notify.ensureStarted()
+        // 回到前台顺手把存活锁续满，覆盖接下来一整段后台等待。
+        SessionWakeLock.refresh()
         if (!ApplicationHook.reconcileHostSession(resumeSource)) return false
         if (!ApplicationHookConstants.isOffline()) return false
 

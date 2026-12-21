@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
-index 808bd13f..7c4e6ab8 100644
+index 808bd13f..8df1f8eb 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
 @@ -29,6 +29,7 @@ import io.github.aoguai.sesameag.entity.AlipayVersion
@@ -10,7 +10,15 @@ index 808bd13f..7c4e6ab8 100644
  import io.github.aoguai.sesameag.hook.internal.AlipayMiniMarkHelper
  import io.github.aoguai.sesameag.hook.internal.AuthCodeHelper
  import io.github.aoguai.sesameag.hook.internal.LocationHelper
-@@ -298,6 +299,8 @@ class ApplicationHook {
+@@ -84,6 +85,7 @@ import io.github.aoguai.sesameag.util.PermissionUtil.checkBatteryPermissions
+ import io.github.aoguai.sesameag.util.TimeTriggerEvaluator
+ import io.github.aoguai.sesameag.util.TimeTriggerParser
+ import io.github.aoguai.sesameag.util.TimeUtil
++import io.github.aoguai.sesameag.util.SessionWakeLock
+ import io.github.aoguai.sesameag.util.WakeLockManager
+ import io.github.aoguai.sesameag.util.WorkflowRootGuard
+ import io.github.aoguai.sesameag.util.friend.FriendRepository
+@@ -298,6 +300,8 @@ class ApplicationHook {
                          AlipayMiniMarkHelper.init(classLoader!!)
                          LocationHelper.init(classLoader!!)
                          AuthCodeHelper.init(classLoader!!)
@@ -19,7 +27,7 @@ index 808bd13f..7c4e6ab8 100644
  
                          initVersionInfo(packageName)
                          // Service 可能已在身份确认期间创建，补接被延后的初始化。
-@@ -1045,27 +1048,31 @@ class ApplicationHook {
+@@ -1045,27 +1049,31 @@ class ApplicationHook {
                          }
  
                          val models = Model.modelArray.filterNotNull()
@@ -65,6 +73,47 @@ index 808bd13f..7c4e6ab8 100644
                                  }
                              }
                          }
+@@ -1100,11 +1108,14 @@ class ApplicationHook {
+             }
+ 
+         // --- 辅助方法 ---
+-        private fun ensureScheduler() {
+-            if (appContext != null) {
+-                UnifiedScheduler.initialize(appContext!!)
+-            }
+-        }
++         private fun ensureScheduler() {
++             if (appContext != null) {
++                 UnifiedScheduler.initialize(appContext!!)
++                 // 存活锁：宿主一初始化就持锁并定期续期，避免进程在后台被冻结后
++                 // 连定时器都停掉（那样执行期的锁永远拿不到）。
++                 SessionWakeLock.acquire(appContext!!)
++             }
++         }
+ 
+         fun deoptimizeClass(c: Class<*>) {
+             for (m in c.getDeclaredMethods()) {
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationResumeCoordinator.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationResumeCoordinator.kt
+index 10f4222f..a42d8cd2 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationResumeCoordinator.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationResumeCoordinator.kt
+@@ -6,6 +6,7 @@ import io.github.aoguai.sesameag.task.ModelTask
+ import io.github.aoguai.sesameag.util.Log.record
+ import io.github.aoguai.sesameag.util.Notify
+ import io.github.aoguai.sesameag.util.Notify.updateRunningStatus
++import io.github.aoguai.sesameag.util.SessionWakeLock
+ 
+ internal object ApplicationResumeCoordinator {
+     private const val TAG = ApplicationHook.TAG
+@@ -93,6 +94,8 @@ internal object ApplicationResumeCoordinator {
+     fun tryRecoverOffline(resumeSource: String): Boolean {
+         // 用户回到目标应用的时机同时探测通知权限补授权，自愈常驻通知
+         Notify.ensureStarted()
++        // 回到前台顺手把存活锁续满，覆盖接下来一整段后台等待。
++        SessionWakeLock.refresh()
+         if (!ApplicationHook.reconcileHostSession(resumeSource)) return false
+         if (!ApplicationHookConstants.isOffline()) return false
+ 
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaDialogHook.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaDialogHook.kt
 new file mode 100644
 index 00000000..eda9ecd6
@@ -6793,18 +6842,28 @@ index 7e747418..0bf686aa 100644
          if (remote) remoteSession.get()!!.remove(file.collection, file.owner, file.resourceName)
          else file.localFile().let { target ->
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
-index 64418a2f..bc1650d6 100644
+index 64418a2f..5ea8b54c 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
-@@ -26,6 +26,7 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
+@@ -26,6 +26,8 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
  import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
  import io.github.aoguai.sesameag.util.Log
  import io.github.aoguai.sesameag.util.Notify.updateRunningTaskOrder
 +import io.github.aoguai.sesameag.util.RiskSkipStore
++import io.github.aoguai.sesameag.util.SessionWakeLock
  import io.github.aoguai.sesameag.util.TimeUtil
  import kotlinx.coroutines.CancellationException
  import kotlinx.coroutines.CoroutineScope
-@@ -104,6 +105,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -86,6 +88,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+     ) = coroutineScope { // 使用 coroutineScope 创建子作用域
+         val startTime = SystemClock.elapsedRealtime()
+         var finishedNormally = false
++        // 每轮开始续一次存活锁：进程只要不被冻结，后台调度和执行期定时器才跑得起来。
++        SessionWakeLock.refresh()
+         val activeSession = AccountSessionCoordinator.currentSession()
+         runSessionOwnerUserId = activeSession?.userId
+         runSessionEpoch = activeSession?.sessionEpoch ?: 0L
+@@ -104,6 +108,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
              }
              if (isFirst) {
                  ApplicationHook.updateDay()
@@ -6814,7 +6873,7 @@ index 64418a2f..bc1650d6 100644
                  resetCounters()
              }
  
-@@ -534,6 +538,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -534,6 +541,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                      else -> "连续 ${idleMs}ms 无执行活动，超过 ${timeoutMs}ms"
                  }
                  val stage = task.executionStartupStage(job) ?: "未取得启动阶段"
@@ -6823,7 +6882,7 @@ index 64418a2f..bc1650d6 100644
                  Log.record(TAG, "⏸ 中断任务: $taskId，原因: $reason，最后阶段：$stage")
                  return if (interrupted) TaskExecutionOutcome.CANCELLED else TaskExecutionOutcome.FAILED
              }
-@@ -554,6 +560,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -554,6 +563,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          }
      }
  
@@ -6853,7 +6912,7 @@ index 64418a2f..bc1650d6 100644
      private fun recordTaskOutcome(
          taskId: String,
          roundStartTime: Long,
-@@ -593,11 +622,15 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -593,11 +625,15 @@ class CoroutineTaskRunner(allModels: List<Model>) {
              }
              TaskExecutionOutcome.CANCELLED -> {
                  cancelledCount.incrementAndGet()
@@ -6871,7 +6930,7 @@ index 64418a2f..bc1650d6 100644
              }
          }
      }
-@@ -619,6 +652,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -619,6 +655,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          skippedCount.set(0)
          cancelledCount.set(0)
          deferredCount.set(0)
@@ -6880,7 +6939,7 @@ index 64418a2f..bc1650d6 100644
          allTasksSucceeded.set(true)
          timedTaskCount.set(0)
          executionTimeMs.set(0L)
-@@ -661,6 +696,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -661,6 +699,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          Log.summary(TAG, "=== 执行统计 (并发模式) ===")
          Log.summary(TAG, "总耗时: ${totalTime}ms")
          Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
@@ -6895,10 +6954,10 @@ index 64418a2f..bc1650d6 100644
              val elapsed = executionTimeMs.get()
              Log.summary(TAG, "计时模块: $count | 执行累计: ${elapsed}ms | 平均耗时: %.0fms".format(elapsed.toDouble() / count))
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/antForest/AntForest.kt b/app/src/main/java/io/github/aoguai/sesameag/task/antForest/AntForest.kt
-index e8d23c5f..f7554007 100644
+index e8d23c5f..eb307e46 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/antForest/AntForest.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/antForest/AntForest.kt
-@@ -4548,6 +4548,16 @@ class AntForest : ModelTask(), EnergyCollectCallback {
+@@ -4548,15 +4548,25 @@ class AntForest : ModelTask(), EnergyCollectCallback {
  
              TaskRpcFailureType.UNSUPPORTED_NO_CLOSURE -> {
                  blacklistClassifiedForestTask(taskType, code)
@@ -6913,8 +6972,19 @@ index e8d23c5f..f7554007 100644
 +                    code = code,
 +                )
                  tryKey?.let(forestTaskTryCount::remove)
-                 Log.error(TAG, "森林任务[$taskTitle] classification=UNSUPPORTED_NO_CLOSURE decision=BLACKLIST reason=无法由当前业务动作完成 $detail")
+-                Log.error(TAG, "森林任务[$taskTitle] classification=UNSUPPORTED_NO_CLOSURE decision=BLACKLIST reason=无法由当前业务动作完成 $detail")
++                Log.error(TAG, "森林任务[$taskTitle] 不支持RPC，已加入黑名单")
                  false
+             }
+ 
+             TaskRpcFailureType.NON_RETRYABLE_INVALID -> {
+                 blacklistClassifiedForestTask(taskType, code)
+                 tryKey?.let(forestTaskTryCount::remove)
+-                Log.error(TAG, "森林任务[$taskTitle] classification=NON_RETRYABLE_INVALID decision=BLACKLIST $detail")
++                Log.error(TAG, "森林任务[$taskTitle] 不可重试，已加入当日黑名单")
+                 false
+             }
+ 
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt b/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt
 index e708a37d..75f1b5c9 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt
@@ -7069,10 +7139,22 @@ index f2f820a0..d22bd1d8 100644
                      authenticationFailed = authenticationFailed,
                  )
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt b/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt
-index e1971f21..ffc02c85 100644
+index e1971f21..4a3bae85 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt
-@@ -193,6 +193,37 @@ object Log {
+@@ -162,6 +162,11 @@ object Log {
+ 
+ 
+     private fun write(channel: LogChannel, severity: Severity, msg: String, type: Int = 1) {
++        // 黑名单是独立通道：只写自己的文件，绝不镜像进「全部日志」或「风控中心」。
++        if (channel == LogChannel.BLACKLIST) {
++            logRaw(channel, severity, msg)
++            return
++        }
+         if (channel.mirrorToRecord && type == 1) {
+             val recordMsg = recordMessageForChannel(channel, msg)
+             logRaw(LogChannel.RECORD, Severity.INFO, recordMsg)
+@@ -193,6 +198,37 @@ object Log {
          runtime(formatTaggedMessage(tag, msg))
      }
  
@@ -7856,8 +7938,61 @@ index 568e0b57..9d79da24 100644
              ApplicationHookConstants.enterOffline(
                  ApplicationHookConstants.getOfflineCooldownMs(),
                  "auth_like",
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/SessionWakeLock.kt b/app/src/main/java/io/github/aoguai/sesameag/util/SessionWakeLock.kt
+new file mode 100644
+index 00000000..3fe0e2ac
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/util/SessionWakeLock.kt
+@@ -0,0 +1,47 @@
++package io.github.aoguai.sesameag.util
++
++import android.content.Context
++
++/**
++ * 会话级保活锁。
++ *
++ * 与 [WakeLockManager] 的单次 lease 不同：这把锁在宿主进程初始化时就获取，并持续续期，
++ * 覆盖「等待下一次调度」的阶段。原因是被系统冻结的进程不会执行协程和定时器，
++ * 如果只在任务开始时才拿锁，等待期间的进程早已被冻结，到点也不会醒来执行。
++ *
++ * 参考 Dragon813/Sesame-GR：它在宿主 Service 初始化时 acquire 一把无超时的
++ * PARTIAL_WAKE_LOCK 并长期持有，后台执行才完整可用。
++ */
++object SessionWakeLock {
++    /** 单次持有长度；到期前由 [refresh] 续期，进程存活期间保持不断。 */
++    private const val HOLD_MS = 12 * 60 * 60 * 1000L
++
++    private var lease: WakeLockManager.WakeLockLease? = null
++    private var appCtx: Context? = null
++
++    @Synchronized
++    fun acquire(context: Context) {
++        appCtx = context.applicationContext ?: context
++        val current = lease
++        if (current != null && current.renew(HOLD_MS)) return
++        lease = WakeLockManager.acquire(
++            context = appCtx!!,
++            timeoutMs = HOLD_MS,
++            source = "session",
++            scheduleId = null,
++        )
++    }
++
++    /** 续期；没有存过 Context 时静默跳过（进程没起来就没必要保活）。 */
++    @Synchronized
++    fun refresh() {
++        val ctx = appCtx ?: return
++        acquire(ctx)
++    }
++
++    @Synchronized
++    fun release() {
++        lease?.close()
++        lease = null
++    }
++}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/TaskBlacklist.kt b/app/src/main/java/io/github/aoguai/sesameag/util/TaskBlacklist.kt
-index fbf4d44e..11442158 100644
+index fbf4d44e..f89d042e 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/TaskBlacklist.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/TaskBlacklist.kt
 @@ -116,6 +116,10 @@ object TaskBlacklist {
@@ -7871,6 +8006,15 @@ index fbf4d44e..11442158 100644
          relatedModuleNames(moduleName).forEach { name ->
              DEFAULT_BLACKLIST[name]?.firstOrNull { isMatch(taskInfo, it) }?.let {
                  return "默认" to it
+@@ -190,7 +194,7 @@ object TaskBlacklist {
+     ) {
+         if (moduleName.isNullOrBlank() || taskId.isBlank()) return
+         if (addBlacklistEntry(moduleName, taskId)) {
+-            Log.record(TAG, "模块[$moduleName]任务[${taskTitle.ifBlank { taskId }}]已加入当日自动黑名单 taskId=$taskId")
++            Log.blacklist("➕ 当日 | $moduleName | ${taskTitle.ifBlank { taskId }}")
+         }
+     }
+ 
 @@ -218,6 +222,30 @@ object TaskBlacklist {
          }
      }
@@ -8067,10 +8211,10 @@ index 00000000..ff62424c
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/UnsupportedTaskStore.kt b/app/src/main/java/io/github/aoguai/sesameag/util/UnsupportedTaskStore.kt
 new file mode 100644
-index 00000000..65b8a5e6
+index 00000000..77bc16e5
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/UnsupportedTaskStore.kt
-@@ -0,0 +1,384 @@
+@@ -0,0 +1,385 @@
 +package io.github.aoguai.sesameag.util
 +
 +import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
@@ -8233,17 +8377,18 @@ index 00000000..65b8a5e6
 +            added -> {
 +                persist()
 +                Log.blacklist(
-+                    "➕ 加入长期黑名单 | 模块=$module | 任务=${displayTitle.ifBlank { key }} | 任务键=$key | " +
-+                        "原因=$reason" +
-+                        (if (!code.isNullOrBlank()) " | code=$code" else "") +
-+                        (if (!rpc.isNullOrBlank()) " | rpc=$rpc" else "") +
-+                        (if (!detail.isNullOrBlank()) " | 详情=$detail" else "") +
-+                        " | 处理结果=之后每次执行都跳过该任务（可在设置里取消勾选恢复）",
++                    buildString {
++                        append("➕ ").append(module).append(" | ").append(displayTitle.ifBlank { key })
++                        append(" | 原因=").append(reason)
++                        if (!code.isNullOrBlank()) append(" | code=").append(code)
++                        if (!rpc.isNullOrBlank()) append(" | rpc=").append(rpc)
++                        if (!detail.isNullOrBlank()) append(" | ").append(detail.take(120))
++                    },
 +                )
 +            }
 +
 +            capped && capWarned.add(module) -> {
-+                Log.blacklist("⚠️ 模块[$module]长期黑名单已达上限 $MODULE_CAP 条，仍会跳过但不再新增记录")
++                Log.blacklist("⚠️ $module 长期黑名单已达上限 $MODULE_CAP 条，仍会跳过但不再新增")
 +            }
 +        }
 +        return added

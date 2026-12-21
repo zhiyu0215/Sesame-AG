@@ -27,6 +27,7 @@ import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.Notify.updateRunningTaskOrder
 import io.github.aoguai.sesameag.util.RiskSkipStore
+import io.github.aoguai.sesameag.util.SessionWakeLock
 import io.github.aoguai.sesameag.util.TimeUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -87,6 +88,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
     ) = coroutineScope { // 使用 coroutineScope 创建子作用域
         val startTime = SystemClock.elapsedRealtime()
         var finishedNormally = false
+        // 每轮开始续一次存活锁：进程只要不被冻结，后台调度和执行期定时器才跑得起来。
+        SessionWakeLock.refresh()
         val activeSession = AccountSessionCoordinator.currentSession()
         runSessionOwnerUserId = activeSession?.userId
         runSessionEpoch = activeSession?.sessionEpoch ?: 0L
