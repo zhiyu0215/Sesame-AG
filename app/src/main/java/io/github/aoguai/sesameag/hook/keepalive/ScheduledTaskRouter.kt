@@ -68,6 +68,10 @@ object ScheduledTaskRouter {
                     when {
                         now > schedule.deadlineAtMs() -> {
                             PersistentScheduleRegistry.markExpired(context, schedule.id, now, source)
+                            // 模块进程同样要补排轮询心跳；宿主进程内的调用才会真正生效。
+                            if (schedule.kind == PersistentScheduleKind.GLOBAL_POLL) {
+                                ApplicationHook.ensurePollHeartbeat("poll_expired:$source")
+                            }
                             false
                         }
                         schedule.lastError in setOf("launch_pending", "delivery_pending") -> {
@@ -183,6 +187,10 @@ object ScheduledTaskRouter {
                 }
                 PersistentScheduleRegistry.markExpired(appContext, schedule.id, now, source)
                 Log.record(TAG, "持久任务[${schedule.name}]超过触发窗口，已过期 source=$source")
+                // 轮询过期等于心跳断了：立刻补排，否则只能等用户重开宿主才会再执行。
+                if (schedule.kind == PersistentScheduleKind.GLOBAL_POLL) {
+                    ApplicationHook.ensurePollHeartbeat("poll_expired:$source")
+                }
                 return true
             }
             if (schedule.lastError in setOf("launch_pending", "delivery_pending")) {
@@ -208,7 +216,11 @@ object ScheduledTaskRouter {
 
                 RouteResult.DEFERRED -> {
                     if (targetProcess) {
-                        PersistentScheduleRegistry.rescheduleDeferred(appContext, schedule.id, "route_deferred:$source")
+                        val retried = PersistentScheduleRegistry.rescheduleDeferred(appContext, schedule.id, "route_deferred:$source")
+                        // 轮询被延后重试耗尽（离线/登录超时等持续存在）时补排下一次心跳。
+                        if (!retried && schedule.kind == PersistentScheduleKind.GLOBAL_POLL) {
+                            ApplicationHook.ensurePollHeartbeat("poll_deferred_exhausted:$source")
+                        }
                     }
                 }
 

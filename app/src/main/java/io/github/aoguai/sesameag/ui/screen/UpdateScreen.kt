@@ -169,10 +169,8 @@ private fun ReleaseSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            text = when {
-                newer -> "发现新版本，可下载安装。"
-                else -> "当前已是最新版本。"
-            },
+            // 版本高低只由 AppRelease 判断一次，避免页面和逻辑各写一套比较规则。
+            text = release.versionStateText,
             style = MaterialTheme.typography.bodyMedium,
             color = if (newer) {
                 MaterialTheme.colorScheme.primary
@@ -189,12 +187,21 @@ private fun ReleaseSection(
         )
     }
 
-    DownloadOrInstallAction(release = release, vm = vm)
+    // 版本号一致时只展示更新日志，不提供下载入口：避免用户把同一个包又装一遍。
+    if (newer) {
+        DownloadOrInstallAction(release = release, vm = vm)
 
-    val apk = vm.downloadedApk
-    if (apk != null) {
+        val apk = vm.downloadedApk
+        if (apk != null) {
+            Text(
+                text = "安装包已下载：${apk.name}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    } else {
         Text(
-            text = "安装包已下载：${apk.name}",
+            text = "无需下载，当前版本已是仓库里最新的构建。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

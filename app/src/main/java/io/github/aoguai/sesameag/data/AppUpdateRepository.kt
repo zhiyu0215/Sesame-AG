@@ -4,6 +4,7 @@ import android.content.Context
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.github.aoguai.sesameag.BuildConfig
+import io.github.aoguai.sesameag.util.VersionComparator
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -35,31 +36,33 @@ data class AppRelease(
     val assetSize: Long,
     val downloadUrl: String,
 ) {
-    /** 构建时刻，形如 `202512211133`，用于与当前安装版本比较大小。 */
+    /** 构建时刻，形如 `202512211133`，仅用于展示旧版 Release 的发包时间。 */
     val buildStamp: String
         get() = buildDate.replace("-", "") + buildTime.replace(":", "")
 
-    /** 当前安装包的构建时刻，取自 BuildConfig。 */
-    private val currentBuildStamp: String
-        get() = BuildConfig.BUILD_DATE.replace("-", "") +
-            BuildConfig.BUILD_TIME.replace(":", "").take(4)
-
-    /** 版本号不同（tag 解析不出构建时刻时的兜底判断）。 */
-    private val versionDiffers: Boolean
-        get() = version.isNotBlank() && version != BuildConfig.VERSION_NAME
+    /** 当前安装的版本号，CI 构建形如 `0.2.9.1`。 */
+    private val currentVersion: String
+        get() = BuildConfig.VERSION_NAME
 
     /**
      * 是否比当前安装的版本更新。
      *
-     * 正常情况下比较构建时刻；如果 tag 不是 CI 规范格式（手工打的 Release），
-     * 退化为「版本号不同即认为有新版本」，宁可让用户看到入口也不要漏掉更新。
+     * 只看版本号：我们的构建规则保证每次发包都迭代小版本（0.2.9.1、0.2.9.2…），
+     * 所以「版本号相同」就等价于「已是最新」，不需要再比构建时刻——
+     * 旧版 tag 里的日期反而会让同一版本的比较结果飘忽不定。
      */
     fun isNewerThanCurrent(): Boolean {
-        if (buildDate.isBlank() || buildTime.isBlank()) {
-            return versionDiffers || tag.removePrefix("v") != BuildConfig.VERSION_NAME
-        }
-        return buildStamp > currentBuildStamp
+        if (version.isBlank()) return false
+        return VersionComparator.compare(version, currentVersion) > 0
     }
+
+    /** 供页面直接展示的一段话，避免 UI 层自己判断版本高低。 */
+    val versionStateText: String
+        get() = if (isNewerThanCurrent()) {
+            "发现新版本 ${version}，可下载安装。"
+        } else {
+            "当前已是最新版本（${currentVersion}）。"
+        }
 
     /** 更新日志：CI 里的 `本次更新重点`，去掉首尾空白。 */
     val displayNotes: String

@@ -1,8 +1,33 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index b50b34a0..d67b48d6 100644
+index b50b34a0..2df7e069 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
-@@ -105,7 +105,6 @@ android {
+@@ -40,6 +40,15 @@ android {
+             .trim()
+             .toIntOrNull() ?: 1
+     val appVersionName: String = providers.gradleProperty("appVersion").orElse("0.0.1").get()
++    // 版本号规则：大版本跟随上游，自建小版本迭代（如 0.2.9.1）。CI 会把算好的四段版本号
++    // 和对应的 versionCode 一起传进来，保证 versionCode 与 versionName 单调一致。
++    // 本地构建没有该属性时退回提交计数。
++    val appVersionCode: Int? =
++        providers
++            .gradleProperty("appVersionCode")
++            .orNull
++            ?.trim()
++            ?.toIntOrNull()
+     val officialSigningCertSha256 =
+         providers
+             .gradleProperty("officialSigningCertSha256")
+@@ -67,7 +76,7 @@ android {
+                     timeZone = TimeZone.getTimeZone("GMT+8")
+                 }.format(Date())
+ 
+-        versionCode = gitCommitCount
++        versionCode = appVersionCode ?: gitCommitCount
+         versionName = appVersionName
+ 
+         buildConfigField("String", "BUILD_DATE", "\"$buildDate\"")
+@@ -105,7 +114,6 @@ android {
      buildTypes {
          getByName("debug") {
              isDebuggable = true
@@ -48,16 +73,17 @@ index a629d873..20e9ec1d 100644
          <activity
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/data/AppUpdateRepository.kt b/app/src/main/java/io/github/aoguai/sesameag/data/AppUpdateRepository.kt
 new file mode 100644
-index 00000000..b1cac794
+index 00000000..6f09b913
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/data/AppUpdateRepository.kt
-@@ -0,0 +1,390 @@
+@@ -0,0 +1,393 @@
 +package io.github.aoguai.sesameag.data
 +
 +import android.content.Context
 +import com.fasterxml.jackson.databind.JsonNode
 +import com.fasterxml.jackson.databind.ObjectMapper
 +import io.github.aoguai.sesameag.BuildConfig
++import io.github.aoguai.sesameag.util.VersionComparator
 +import okhttp3.OkHttpClient
 +import okhttp3.Request
 +import java.io.File
@@ -89,31 +115,33 @@ index 00000000..b1cac794
 +    val assetSize: Long,
 +    val downloadUrl: String,
 +) {
-+    /** 构建时刻，形如 `202512211133`，用于与当前安装版本比较大小。 */
++    /** 构建时刻，形如 `202512211133`，仅用于展示旧版 Release 的发包时间。 */
 +    val buildStamp: String
 +        get() = buildDate.replace("-", "") + buildTime.replace(":", "")
 +
-+    /** 当前安装包的构建时刻，取自 BuildConfig。 */
-+    private val currentBuildStamp: String
-+        get() = BuildConfig.BUILD_DATE.replace("-", "") +
-+            BuildConfig.BUILD_TIME.replace(":", "").take(4)
-+
-+    /** 版本号不同（tag 解析不出构建时刻时的兜底判断）。 */
-+    private val versionDiffers: Boolean
-+        get() = version.isNotBlank() && version != BuildConfig.VERSION_NAME
++    /** 当前安装的版本号，CI 构建形如 `0.2.9.1`。 */
++    private val currentVersion: String
++        get() = BuildConfig.VERSION_NAME
 +
 +    /**
 +     * 是否比当前安装的版本更新。
 +     *
-+     * 正常情况下比较构建时刻；如果 tag 不是 CI 规范格式（手工打的 Release），
-+     * 退化为「版本号不同即认为有新版本」，宁可让用户看到入口也不要漏掉更新。
++     * 只看版本号：我们的构建规则保证每次发包都迭代小版本（0.2.9.1、0.2.9.2…），
++     * 所以「版本号相同」就等价于「已是最新」，不需要再比构建时刻——
++     * 旧版 tag 里的日期反而会让同一版本的比较结果飘忽不定。
 +     */
 +    fun isNewerThanCurrent(): Boolean {
-+        if (buildDate.isBlank() || buildTime.isBlank()) {
-+            return versionDiffers || tag.removePrefix("v") != BuildConfig.VERSION_NAME
-+        }
-+        return buildStamp > currentBuildStamp
++        if (version.isBlank()) return false
++        return VersionComparator.compare(version, currentVersion) > 0
 +    }
++
++    /** 供页面直接展示的一段话，避免 UI 层自己判断版本高低。 */
++    val versionStateText: String
++        get() = if (isNewerThanCurrent()) {
++            "发现新版本 ${version}，可下载安装。"
++        } else {
++            "当前已是最新版本（${currentVersion}）。"
++        }
 +
 +    /** 更新日志：CI 里的 `本次更新重点`，去掉首尾空白。 */
 +    val displayNotes: String
@@ -474,7 +502,7 @@ index ec2040a4..77aa28f2 100644
  enum class AccountSlotMigrationState {
      READY,
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
-index 808bd13f..ca659dc9 100644
+index 808bd13f..c2a0cbca 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
 @@ -29,6 +29,7 @@ import io.github.aoguai.sesameag.entity.AlipayVersion
@@ -502,7 +530,78 @@ index 808bd13f..ca659dc9 100644
  
                          initVersionInfo(packageName)
                          // Service 可能已在身份确认期间创建，补接被延后的初始化。
-@@ -1045,26 +1049,20 @@ class ApplicationHook {
+@@ -695,6 +699,16 @@ class ApplicationHook {
+         @Volatile
+         private var pendingPersistentLaunchConfirmationAt: Long = 0L
+ 
++        /** 轮询心跳补排的退避基数：10 分钟起，逐次翻倍，最多不超过一个轮询间隔。 */
++        private const val POLL_RECOVERY_BASE_MS: Long = 10 * 60 * 1000L
++        private const val POLL_RECOVERY_MAX_MS: Long = 50 * 60 * 1000L
++
++        /** 执行态超过这个时间仍无进展，就认为这条轮询已经卡死（通知栏会一直显示「已到期，等待执行」）。 */
++        private const val POLL_STALE_MS: Long = 10 * 60 * 1000L
++
++        @Volatile
++        private var pollRecoveryAttempt = 0
++
+         private fun ensureMainTask() {
+             if (mainTask == null) {
+                 mainTask = MainTask("主任务") { runMainTaskLogic() }
+@@ -715,6 +729,53 @@ class ApplicationHook {
+                 session.userId == currentUid
+         }
+ 
++        /**
++         * 轮询心跳自愈。
++         *
++         * 持久轮询到点时若只是「暂时不可执行」（离线/登录超时、目标进程未就绪），路由会延后重试；
++         * 重试次数或触发窗口用尽后调度进入终态，此前没有任何地方再登记下一次轮询，
++         * 于是整条定时链断掉，只有用户重新打开宿主（走 reconcile）才恢复。
++         * 这里在发现「当前会话下没有活着的轮询」时补排一次，并按 10/20/40/50 分钟退避，
++         * 避免长时间不可执行时反复唤醒。
++         *
++         * @return true 表示这次确实补排了新的轮询。
++         */
++        internal fun ensurePollHeartbeat(reason: String): Boolean {
++            // 心跳补排只能在宿主进程做：模块进程没有 appContext，排闹钟也没意义。
++            if (appContext == null) return false
++            // 主任务正在跑的时候本来就没有待定的轮询，这不是断链。
++            if (mainTask?.isRunning == true) return false
++            val session = AccountSessionCoordinator.currentSession() ?: return false
++            val now = System.currentTimeMillis()
++            val polls = PersistentScheduleRegistry.listFresh().filter {
++                it.kind == PersistentScheduleKind.GLOBAL_POLL &&
++                    it.ownerUserId == session.userId && it.sessionEpoch == session.sessionEpoch
++            }
++            // 还有排着的轮询就说明心跳没断。
++            if (polls.any { it.state == PersistentScheduleState.SCHEDULED }) return false
++
++            // 只有「最近还在推进」的执行态才算活着。卡在 QUEUED/RUNNING 不动的条目
++            // 就是通知栏里那条「已到期，等待执行」：执行请求没落地，也没人重排。
++            val stuck = polls.filter {
++                (it.state == PersistentScheduleState.QUEUED || it.state == PersistentScheduleState.RUNNING) &&
++                    now - it.updatedAtMs <= POLL_STALE_MS
++            }
++            if (stuck.isNotEmpty()) return false
++            polls.filter {
++                it.state == PersistentScheduleState.QUEUED || it.state == PersistentScheduleState.RUNNING
++            }.forEach {
++                PersistentScheduleRegistry.markFailed(it.id, "poll_heartbeat_stale", now, "heartbeat")
++                record(TAG, "⏱ 清理卡住的轮询记录[${it.name}] state=${it.state}")
++            }
++
++            val attempt = pollRecoveryAttempt.coerceIn(0, 4)
++            val retryAfterMs = (POLL_RECOVERY_BASE_MS shl attempt).coerceAtMost(POLL_RECOVERY_MAX_MS)
++            pollRecoveryAttempt = attempt + 1
++            record(TAG, "⏱ 轮询心跳中断（$reason），${retryAfterMs / 60_000} 分钟后补排一次")
++            scheduleNextExecutionInternal(now, retrySoonMs = retryAfterMs)
++            return true
++        }
++
+         internal fun readinessSummary(): String {
+             val session = AccountSessionCoordinator.currentSession()
+             return "init=$init " +
+@@ -1045,26 +1106,20 @@ class ApplicationHook {
                          }
  
                          val models = Model.modelArray.filterNotNull()
@@ -538,7 +637,7 @@ index 808bd13f..ca659dc9 100644
                                      if (!lease.renew(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS)) break
                                  }
                              }
-@@ -1103,6 +1101,9 @@ class ApplicationHook {
+@@ -1103,6 +1158,9 @@ class ApplicationHook {
          private fun ensureScheduler() {
              if (appContext != null) {
                  UnifiedScheduler.initialize(appContext!!)
@@ -548,6 +647,37 @@ index 808bd13f..ca659dc9 100644
              }
          }
  
+@@ -1118,10 +1176,13 @@ class ApplicationHook {
+             baseTime: Long,
+             preservedPoll: PersistentSchedule? = null,
+             afterNormalRun: Boolean = false,
++            retrySoonMs: Long? = null,
+         ) {
+             try {
+                 // 主流程返回前就会安排下次轮询，外层此时还没有记录本轮结束时间。
+                 if (!afterNormalRun) checkInactiveTime()
++                // 正常跑完一轮就说明链路是通的，补排的退避计数归零。
++                if (afterNormalRun) pollRecoveryAttempt = 0
+                 val interval = (checkInterval.value ?: 0).toLong()
+                 var triggerAt = baseTime + interval
+                 var precision = PersistentSchedulePrecisionPolicy.FLEXIBLE_POLL
+@@ -1165,6 +1226,16 @@ class ApplicationHook {
+                     tolerance = minOf(tolerance, energyInterval)
+                     record(TAG, "设置能量窗口执行:${TimeUtil.getCommonDate(triggerAt)}")
+                 }
++                // 心跳补排：轮询被离线/登录超时等临时原因打断后，不等整个间隔，
++                // 按退避时间尽快再排一次，让障碍消除后能自行恢复。
++                if (retrySoonMs != null) {
++                    val retryAt = baseTime + retrySoonMs.coerceAtLeast(0L)
++                    if (retryAt < triggerAt) {
++                        triggerAt = retryAt
++                        precision = PersistentSchedulePrecisionPolicy.FLEXIBLE_POLL
++                        record(TAG, "轮询补排:${TimeUtil.getCommonDate(triggerAt)}")
++                    }
++                }
+                 val triggerWindowEnd = TimeTriggerEvaluator.activeWindowEndAt(energySpec, triggerAt)
+                 if (triggerWindowEnd != null) {
+                     precision = PersistentSchedulePrecisionPolicy.USER_EXACT
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationResumeCoordinator.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationResumeCoordinator.kt
 index 10f4222f..a42d8cd2 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationResumeCoordinator.kt
@@ -6903,10 +7033,26 @@ index 00000000..39da0b0d
 +    }
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/PersistentScheduleRegistry.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/PersistentScheduleRegistry.kt
-index db96bb9e..31cb42e5 100644
+index db96bb9e..ba7857d8 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/PersistentScheduleRegistry.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/PersistentScheduleRegistry.kt
-@@ -323,6 +323,7 @@ object PersistentScheduleRegistry {
+@@ -22,6 +22,15 @@ object PersistentScheduleRegistry {
+     private const val STORE_KEY = "persistentSchedules"
+     private const val RETAIN_FINISHED_MS = 24 * 60 * 60 * 1000L
+     private const val MAX_DEFERRED_ATTEMPTS = 3
++
++    /**
++     * 全局轮询是整条定时链的心跳：到点时如果只是「暂时不可执行」（离线、登录超时、
++     * 目标进程未就绪），不能像模块子任务那样重试三次就判死——否则心跳断了以后，
++     * 只有用户重新打开宿主走一次 reconcile 才会恢复，表现为「预计时间到了却整夜不执行」。
++     * 这里让轮询用更长的退避把整个触发窗口铺满。
++     */
++    private const val MAX_POLL_DEFERRED_ATTEMPTS = 8
++    private val POLL_DEFERRED_DELAYS_MS = longArrayOf(60_000L, 120_000L, 300_000L, 600_000L)
+     private val activeModuleChildStates = setOf(
+         PersistentScheduleState.QUEUED,
+         PersistentScheduleState.RUNNING,
+@@ -323,6 +332,7 @@ object PersistentScheduleRegistry {
          }
          val now = System.currentTimeMillis()
          val schedules = loadMutable()
@@ -6914,7 +7060,7 @@ index db96bb9e..31cb42e5 100644
          val recovered = schedules.map { schedule ->
              if (schedule.ownerUserId?.trim() == ownerUserId.trim() &&
                  schedule.sessionEpoch == sessionEpoch && schedule.state in activeModuleChildStates
-@@ -330,11 +331,24 @@ object PersistentScheduleRegistry {
+@@ -330,11 +340,24 @@ object PersistentScheduleRegistry {
                  // QUEUED 也可能已交给 Worker，不能用旧执行态推断 RPC 未提交。
                  StoreAccess.afterTransaction { SystemWakeScheduler.cancelLaunchConfirmationTimeout(schedule.id) }
                  Log.error(TAG, "持久任务因宿主进程退出而中断[${schedule.name}] id=${schedule.id} state=${schedule.state}，保留业务待确认数据")
@@ -6939,6 +7085,73 @@ index db96bb9e..31cb42e5 100644
      }
  
      fun activateSession(
+@@ -525,15 +548,22 @@ object PersistentScheduleRegistry {
+             if (schedule.state !in setOf(PersistentScheduleState.SCHEDULED, PersistentScheduleState.QUEUED)) {
+                 return@withRegistryLock null
+             }
++            val isPoll = schedule.kind == PersistentScheduleKind.GLOBAL_POLL
+             val nextAttempt = schedule.attemptCount + 1
+             // 持久任务投递失败按 15/30/60 秒递增退避，避免唤醒失败造成循环重投，并受次数和截止时间限制。
+-            val delayMs = when (nextAttempt) {
+-                1 -> 15_000L
+-                2 -> 30_000L
+-                else -> 60_000L
++            // 轮询例外：退避按分钟级铺开，让整个触发窗口内都有机会补上。
++            val delayMs = if (isPoll) {
++                POLL_DEFERRED_DELAYS_MS[minOf(nextAttempt, POLL_DEFERRED_DELAYS_MS.size) - 1]
++            } else {
++                when (nextAttempt) {
++                    1 -> 15_000L
++                    2 -> 30_000L
++                    else -> 60_000L
++                }
+             }
+             val nextTriggerAt = now + delayMs
+-            exhausted = nextAttempt > MAX_DEFERRED_ATTEMPTS || nextTriggerAt > schedule.deadlineAtMs()
++            val maxAttempts = if (isPoll) MAX_POLL_DEFERRED_ATTEMPTS else MAX_DEFERRED_ATTEMPTS
++            exhausted = nextAttempt > maxAttempts || nextTriggerAt > schedule.deadlineAtMs()
+             val updated = if (exhausted) schedule.withFailure("deferred_exhausted:$reason", now)
+                 else schedule.withDeferredRetry(nextTriggerAt, reason, now)
+             updateSchedule(id) { updated }
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/ScheduledTaskRouter.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/ScheduledTaskRouter.kt
+index f919cf59..78d648a9 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/ScheduledTaskRouter.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/ScheduledTaskRouter.kt
+@@ -68,6 +68,10 @@ object ScheduledTaskRouter {
+                     when {
+                         now > schedule.deadlineAtMs() -> {
+                             PersistentScheduleRegistry.markExpired(context, schedule.id, now, source)
++                            // 模块进程同样要补排轮询心跳；宿主进程内的调用才会真正生效。
++                            if (schedule.kind == PersistentScheduleKind.GLOBAL_POLL) {
++                                ApplicationHook.ensurePollHeartbeat("poll_expired:$source")
++                            }
+                             false
+                         }
+                         schedule.lastError in setOf("launch_pending", "delivery_pending") -> {
+@@ -183,6 +187,10 @@ object ScheduledTaskRouter {
+                 }
+                 PersistentScheduleRegistry.markExpired(appContext, schedule.id, now, source)
+                 Log.record(TAG, "持久任务[${schedule.name}]超过触发窗口，已过期 source=$source")
++                // 轮询过期等于心跳断了：立刻补排，否则只能等用户重开宿主才会再执行。
++                if (schedule.kind == PersistentScheduleKind.GLOBAL_POLL) {
++                    ApplicationHook.ensurePollHeartbeat("poll_expired:$source")
++                }
+                 return true
+             }
+             if (schedule.lastError in setOf("launch_pending", "delivery_pending")) {
+@@ -208,7 +216,11 @@ object ScheduledTaskRouter {
+ 
+                 RouteResult.DEFERRED -> {
+                     if (targetProcess) {
+-                        PersistentScheduleRegistry.rescheduleDeferred(appContext, schedule.id, "route_deferred:$source")
++                        val retried = PersistentScheduleRegistry.rescheduleDeferred(appContext, schedule.id, "route_deferred:$source")
++                        // 轮询被延后重试耗尽（离线/登录超时等持续存在）时补排下一次心跳。
++                        if (!retried && schedule.kind == PersistentScheduleKind.GLOBAL_POLL) {
++                            ApplicationHook.ensurePollHeartbeat("poll_deferred_exhausted:$source")
++                        }
+                     }
+                 }
+ 
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt
 index f434e66b..b30bbb05 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt
@@ -7946,10 +8159,10 @@ index 00000000..a1ce7dbb
 +    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt
 new file mode 100644
-index 00000000..3e7ee04c
+index 00000000..13a82e7e
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,362 @@
 +package io.github.aoguai.sesameag.ui.screen
 +
 +import android.widget.Toast
@@ -8121,10 +8334,8 @@ index 00000000..3e7ee04c
 +            color = MaterialTheme.colorScheme.onSurfaceVariant,
 +        )
 +        Text(
-+            text = when {
-+                newer -> "发现新版本，可下载安装。"
-+                else -> "当前已是最新版本。"
-+            },
++            // 版本高低只由 AppRelease 判断一次，避免页面和逻辑各写一套比较规则。
++            text = release.versionStateText,
 +            style = MaterialTheme.typography.bodyMedium,
 +            color = if (newer) {
 +                MaterialTheme.colorScheme.primary
@@ -8141,12 +8352,21 @@ index 00000000..3e7ee04c
 +        )
 +    }
 +
-+    DownloadOrInstallAction(release = release, vm = vm)
++    // 版本号一致时只展示更新日志，不提供下载入口：避免用户把同一个包又装一遍。
++    if (newer) {
++        DownloadOrInstallAction(release = release, vm = vm)
 +
-+    val apk = vm.downloadedApk
-+    if (apk != null) {
++        val apk = vm.downloadedApk
++        if (apk != null) {
++            Text(
++                text = "安装包已下载：${apk.name}",
++                style = MaterialTheme.typography.bodySmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++            )
++        }
++    } else {
 +        Text(
-+            text = "安装包已下载：${apk.name}",
++            text = "无需下载，当前版本已是仓库里最新的构建。",
 +            style = MaterialTheme.typography.bodySmall,
 +            color = MaterialTheme.colorScheme.onSurfaceVariant,
 +        )
@@ -9903,6 +10123,52 @@ index 00000000..ff62424c
 +
 +    /** 当前模块名，供风控日志的 module 字段使用。 */
 +    fun module(): String? = holder.get()?.module?.takeIf { it.isNotBlank() }
++}
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/VersionComparator.kt b/app/src/main/java/io/github/aoguai/sesameag/util/VersionComparator.kt
+new file mode 100644
+index 00000000..ac9ddfd2
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/util/VersionComparator.kt
+@@ -0,0 +1,40 @@
++package io.github.aoguai.sesameag.util
++
++/**
++ * 版本号比较：按点分段逐段比数字，段数不同时缺的一段按 0 处理。
++ *
++ * 我们的版本号是「上游三段 + 自建小版本」，例如 `0.2.9.1`；上游 tag 也可能是 `0.2.9` 三段形式，
++ * 旧版 Release 还带过 `-20261222` 这类日期后缀，所以不能按字符串比，也不能假设段数相同。
++ * 非数字尾巴一律截断，避免把日期、`-beta` 之类当成版本号参与比较。
++ */
++object VersionComparator {
++
++    /**
++     * @return 负数表示 [left] 更旧，0 表示相同，正数表示 [left] 更新。
++     */
++    @JvmStatic
++    fun compare(
++        left: String,
++        right: String,
++    ): Int {
++        val a = segments(left)
++        val b = segments(right)
++        val size = maxOf(a.size, b.size)
++        for (index in 0 until size) {
++            val l = a.getOrElse(index) { 0L }
++            val r = b.getOrElse(index) { 0L }
++            if (l != r) return if (l > r) 1 else -1
++        }
++        return 0
++    }
++
++    /** 解析不出任何数字段时返回空列表，调用方据此退回其它判断。 */
++    private fun segments(raw: String): List<Long> =
++        raw.trim()
++            .removePrefix("v")
++            .substringBefore('-')
++            .split('.')
++            .mapNotNull { part ->
++                part.trim().takeWhile { it.isDigit() }.takeIf { it.isNotEmpty() }?.toLongOrNull()
++            }
 +}
 diff --git a/app/src/main/res/xml/update_file_paths.xml b/app/src/main/res/xml/update_file_paths.xml
 new file mode 100644

@@ -22,6 +22,15 @@ object PersistentScheduleRegistry {
     private const val STORE_KEY = "persistentSchedules"
     private const val RETAIN_FINISHED_MS = 24 * 60 * 60 * 1000L
     private const val MAX_DEFERRED_ATTEMPTS = 3
+
+    /**
+     * 全局轮询是整条定时链的心跳：到点时如果只是「暂时不可执行」（离线、登录超时、
+     * 目标进程未就绪），不能像模块子任务那样重试三次就判死——否则心跳断了以后，
+     * 只有用户重新打开宿主走一次 reconcile 才会恢复，表现为「预计时间到了却整夜不执行」。
+     * 这里让轮询用更长的退避把整个触发窗口铺满。
+     */
+    private const val MAX_POLL_DEFERRED_ATTEMPTS = 8
+    private val POLL_DEFERRED_DELAYS_MS = longArrayOf(60_000L, 120_000L, 300_000L, 600_000L)
     private val activeModuleChildStates = setOf(
         PersistentScheduleState.QUEUED,
         PersistentScheduleState.RUNNING,
@@ -539,15 +548,22 @@ object PersistentScheduleRegistry {
             if (schedule.state !in setOf(PersistentScheduleState.SCHEDULED, PersistentScheduleState.QUEUED)) {
                 return@withRegistryLock null
             }
+            val isPoll = schedule.kind == PersistentScheduleKind.GLOBAL_POLL
             val nextAttempt = schedule.attemptCount + 1
             // 持久任务投递失败按 15/30/60 秒递增退避，避免唤醒失败造成循环重投，并受次数和截止时间限制。
-            val delayMs = when (nextAttempt) {
-                1 -> 15_000L
-                2 -> 30_000L
-                else -> 60_000L
+            // 轮询例外：退避按分钟级铺开，让整个触发窗口内都有机会补上。
+            val delayMs = if (isPoll) {
+                POLL_DEFERRED_DELAYS_MS[minOf(nextAttempt, POLL_DEFERRED_DELAYS_MS.size) - 1]
+            } else {
+                when (nextAttempt) {
+                    1 -> 15_000L
+                    2 -> 30_000L
+                    else -> 60_000L
+                }
             }
             val nextTriggerAt = now + delayMs
-            exhausted = nextAttempt > MAX_DEFERRED_ATTEMPTS || nextTriggerAt > schedule.deadlineAtMs()
+            val maxAttempts = if (isPoll) MAX_POLL_DEFERRED_ATTEMPTS else MAX_DEFERRED_ATTEMPTS
+            exhausted = nextAttempt > maxAttempts || nextTriggerAt > schedule.deadlineAtMs()
             val updated = if (exhausted) schedule.withFailure("deferred_exhausted:$reason", now)
                 else schedule.withDeferredRetry(nextTriggerAt, reason, now)
             updateSchedule(id) { updated }

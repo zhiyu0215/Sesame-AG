@@ -699,6 +699,16 @@ class ApplicationHook {
         @Volatile
         private var pendingPersistentLaunchConfirmationAt: Long = 0L
 
+        /** 轮询心跳补排的退避基数：10 分钟起，逐次翻倍，最多不超过一个轮询间隔。 */
+        private const val POLL_RECOVERY_BASE_MS: Long = 10 * 60 * 1000L
+        private const val POLL_RECOVERY_MAX_MS: Long = 50 * 60 * 1000L
+
+        /** 执行态超过这个时间仍无进展，就认为这条轮询已经卡死（通知栏会一直显示「已到期，等待执行」）。 */
+        private const val POLL_STALE_MS: Long = 10 * 60 * 1000L
+
+        @Volatile
+        private var pollRecoveryAttempt = 0
+
         private fun ensureMainTask() {
             if (mainTask == null) {
                 mainTask = MainTask("主任务") { runMainTaskLogic() }
@@ -717,6 +727,53 @@ class ApplicationHook {
                 !ApplicationHookConstants.isOffline() &&
                 session?.workflowAllowed == true &&
                 session.userId == currentUid
+        }
+
+        /**
+         * 轮询心跳自愈。
+         *
+         * 持久轮询到点时若只是「暂时不可执行」（离线/登录超时、目标进程未就绪），路由会延后重试；
+         * 重试次数或触发窗口用尽后调度进入终态，此前没有任何地方再登记下一次轮询，
+         * 于是整条定时链断掉，只有用户重新打开宿主（走 reconcile）才恢复。
+         * 这里在发现「当前会话下没有活着的轮询」时补排一次，并按 10/20/40/50 分钟退避，
+         * 避免长时间不可执行时反复唤醒。
+         *
+         * @return true 表示这次确实补排了新的轮询。
+         */
+        internal fun ensurePollHeartbeat(reason: String): Boolean {
+            // 心跳补排只能在宿主进程做：模块进程没有 appContext，排闹钟也没意义。
+            if (appContext == null) return false
+            // 主任务正在跑的时候本来就没有待定的轮询，这不是断链。
+            if (mainTask?.isRunning == true) return false
+            val session = AccountSessionCoordinator.currentSession() ?: return false
+            val now = System.currentTimeMillis()
+            val polls = PersistentScheduleRegistry.listFresh().filter {
+                it.kind == PersistentScheduleKind.GLOBAL_POLL &&
+                    it.ownerUserId == session.userId && it.sessionEpoch == session.sessionEpoch
+            }
+            // 还有排着的轮询就说明心跳没断。
+            if (polls.any { it.state == PersistentScheduleState.SCHEDULED }) return false
+
+            // 只有「最近还在推进」的执行态才算活着。卡在 QUEUED/RUNNING 不动的条目
+            // 就是通知栏里那条「已到期，等待执行」：执行请求没落地，也没人重排。
+            val stuck = polls.filter {
+                (it.state == PersistentScheduleState.QUEUED || it.state == PersistentScheduleState.RUNNING) &&
+                    now - it.updatedAtMs <= POLL_STALE_MS
+            }
+            if (stuck.isNotEmpty()) return false
+            polls.filter {
+                it.state == PersistentScheduleState.QUEUED || it.state == PersistentScheduleState.RUNNING
+            }.forEach {
+                PersistentScheduleRegistry.markFailed(it.id, "poll_heartbeat_stale", now, "heartbeat")
+                record(TAG, "⏱ 清理卡住的轮询记录[${it.name}] state=${it.state}")
+            }
+
+            val attempt = pollRecoveryAttempt.coerceIn(0, 4)
+            val retryAfterMs = (POLL_RECOVERY_BASE_MS shl attempt).coerceAtMost(POLL_RECOVERY_MAX_MS)
+            pollRecoveryAttempt = attempt + 1
+            record(TAG, "⏱ 轮询心跳中断（$reason），${retryAfterMs / 60_000} 分钟后补排一次")
+            scheduleNextExecutionInternal(now, retrySoonMs = retryAfterMs)
+            return true
         }
 
         internal fun readinessSummary(): String {
@@ -1119,10 +1176,13 @@ class ApplicationHook {
             baseTime: Long,
             preservedPoll: PersistentSchedule? = null,
             afterNormalRun: Boolean = false,
+            retrySoonMs: Long? = null,
         ) {
             try {
                 // 主流程返回前就会安排下次轮询，外层此时还没有记录本轮结束时间。
                 if (!afterNormalRun) checkInactiveTime()
+                // 正常跑完一轮就说明链路是通的，补排的退避计数归零。
+                if (afterNormalRun) pollRecoveryAttempt = 0
                 val interval = (checkInterval.value ?: 0).toLong()
                 var triggerAt = baseTime + interval
                 var precision = PersistentSchedulePrecisionPolicy.FLEXIBLE_POLL
@@ -1165,6 +1225,16 @@ class ApplicationHook {
                     precision = PersistentSchedulePrecisionPolicy.USER_EXACT
                     tolerance = minOf(tolerance, energyInterval)
                     record(TAG, "设置能量窗口执行:${TimeUtil.getCommonDate(triggerAt)}")
+                }
+                // 心跳补排：轮询被离线/登录超时等临时原因打断后，不等整个间隔，
+                // 按退避时间尽快再排一次，让障碍消除后能自行恢复。
+                if (retrySoonMs != null) {
+                    val retryAt = baseTime + retrySoonMs.coerceAtLeast(0L)
+                    if (retryAt < triggerAt) {
+                        triggerAt = retryAt
+                        precision = PersistentSchedulePrecisionPolicy.FLEXIBLE_POLL
+                        record(TAG, "轮询补排:${TimeUtil.getCommonDate(triggerAt)}")
+                    }
                 }
                 val triggerWindowEnd = TimeTriggerEvaluator.activeWindowEndAt(energySpec, triggerAt)
                 if (triggerWindowEnd != null) {
