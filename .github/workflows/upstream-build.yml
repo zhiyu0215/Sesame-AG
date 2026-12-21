@@ -27,6 +27,8 @@ on:
 
 env:
   CI: "true"
+  # 整个工作流默认使用北京时区，日志与 Release 时间都按 UTC+8 显示
+  TZ: "Asia/Shanghai"
   JAVA_DISTRIBUTION: "oracle"
   JAVA_VERSION: "17.0.1"
   ANDROID_API_LEVEL: "37"
@@ -231,7 +233,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          # 时间一律按北京时区（UTC+8）显示，和用户看到的时间对齐
+          BUILD_TIME="$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M')（北京时间）"
           LOCAL_SHA="${GITHUB_SHA:0:7}"
           # 固定标签，每次构建覆盖同一份 Release，避免每天定时任务刷出一堆 tag
           tag="${BUILD_TYPE}-latest"
