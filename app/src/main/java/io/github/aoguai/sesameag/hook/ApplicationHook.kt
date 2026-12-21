@@ -2,6 +2,7 @@ package io.github.aoguai.sesameag.hook
 
 import android.annotation.SuppressLint
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import android.app.Application
 import android.app.Service
 import android.content.BroadcastReceiver
@@ -407,7 +408,6 @@ class ApplicationHook {
                     val targetUid =
                         HookUtil.getUserId(classLoader!!) ?: run {
                             onHostAccountUnavailable("launcher_onResume")
-                            show("用户未登录")
                             return@submitEntry
                         }
 
@@ -626,6 +626,13 @@ class ApplicationHook {
 
         const val TAG: String = "ApplicationHook" // 简化TAG
         var finalProcessName: String? = ""
+
+        /**
+         * 宿主本地账号信息（`getMyAccountInfoModelByLocal`）在冷启动、账号切换、宿主进程重建的
+         * 瞬间会读不到；直接按「登录超时」处理会销毁会话并停掉整轮任务，所以先留一个复核窗口。
+         */
+        private const val HOST_ACCOUNT_RECHECK_DELAY_MS: Long = 8_000L
+        private val hostAccountRecheckToken = AtomicLong(0L)
 
         // 广播接收器实例，用于注销
         private var mBroadcastReceiver: AlipayBroadcastReceiver? = null
@@ -1324,7 +1331,6 @@ class ApplicationHook {
                 if (userId == null) {
                     Log.w(TAG, "account_unavailable: phase=initialization trigger=$reason")
                     onHostAccountUnavailable(reason)
-                    show("用户未登录")
                     return false
                 }
 
@@ -1785,10 +1791,33 @@ class ApplicationHook {
         }
 
         internal fun onHostAccountUnavailable(reason: String) {
+            // 宿主的 SocialSdkContactService.getMyAccountInfoModelByLocal() 在冷启动、账号切换、
+            // 宿主进程重建的瞬间都会返回空。原来这里立即 destroyHandler + setOffline(login_timeout)，
+            // 一次瞬时的读取失败就会把正在跑的一轮任务停掉，通知栏停在「已暂停（离线冷却）」。
+            // 先给一个复核窗口：仍读不到账号才真正下线；读到了顺手把初始化补回来。
+            val token = hostAccountRecheckToken.incrementAndGet()
+            ApplicationHookConstants.submitEntryDebounced(
+                "host_account_unavailable",
+                HOST_ACCOUNT_RECHECK_DELAY_MS,
+            ) {
+                if (token != hostAccountRecheckToken.get()) return@submitEntryDebounced
+                val loader = classLoader
+                val userId = if (loader == null) null else runCatching { HookUtil.getUserId(loader) }.getOrNull()
+                if (!userId.isNullOrBlank()) {
+                    record(TAG, "登录态复核通过，已取消登录超时判定: $reason")
+                    if (!init && !sessionShutdownPending) initHandler("onResume")
+                    return@submitEntryDebounced
+                }
+                applyHostAccountUnavailable(reason)
+            }
+        }
+
+        private fun applyHostAccountUnavailable(reason: String) {
             if (init || AccountSessionCoordinator.currentSession() != null || AccountSessionCoordinator.isSwitching()) {
                 destroyHandlerInternal(reason, invalidateSession = true)
             }
             ApplicationHookConstants.setOffline(true, "login_timeout", reason)
+            show("用户未登录")
         }
 
         internal fun reconcileHostSession(reason: String): Boolean {
