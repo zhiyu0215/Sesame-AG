@@ -29,6 +29,9 @@ class UnsupportedTaskModelField(
     /** 最近一次展示给界面的条目 id；只有它被取消勾选才算"用户手动移除"。 */
     private var served: Set<String> = emptySet()
 
+    /** 最近一次返回给配置的 JSON；配置重载时回传同一份内容不算用户操作。 */
+    private var lastServedJson: String? = null
+
     override fun getType(): String = "SELECT"
 
     override fun getExpandValue(): List<MapperEntity> {
@@ -44,10 +47,15 @@ class UnsupportedTaskModelField(
     /** 不把列表内容写进配置，返回当前值只为界面正确显示勾选。 */
     override fun getConfigValue(): String? {
         val current = UnsupportedTaskStore.entries().map { it.id }
-        if (current.isEmpty()) return null
+        if (current.isEmpty()) {
+            lastServedJson = null
+            return null
+        }
         value = LinkedHashSet<String?>(current)
         served = current.toSet()
-        return JsonUtil.formatJson(LinkedHashSet<String?>(current))
+        val json = JsonUtil.formatJson(LinkedHashSet<String?>(current))
+        lastServedJson = json
+        return json
     }
 
     /**
@@ -57,6 +65,9 @@ class UnsupportedTaskModelField(
      */
     override fun setConfigValue(configValue: String?) {
         if (configValue.isNullOrBlank()) return
+        // 配置重载会把上次保存的内容原样回传，那不是用户操作：直接忽略，
+        // 否则刚在运行期新加入名单的条目会被当成"被取消勾选"而删掉。
+        if (configValue == lastServedJson) return
         val kept = runCatching {
             JsonUtil.parseObject(configValue, object : TypeReference<LinkedHashSet<String?>>() {})
         }.getOrNull() ?: return
