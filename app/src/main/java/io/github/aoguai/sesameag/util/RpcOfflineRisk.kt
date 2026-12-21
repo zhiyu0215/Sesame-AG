@@ -130,12 +130,36 @@ object RpcOfflineRisk {
                     response.optString("sspErrorCode") == XLIGHT_TRAFFIC_RESTRICTION_SSP_CODE
             }
 
+    /**
+     * 业务限流且开关打开：调用方应当跳过当前这一条并继续，而不是停任务或进离线。
+     *
+     * 集中成一个方法，避免每个调用点各自拼「开关 + classify」，漏一处就会退回全局暂停。
+     */
+    fun isBusinessLimit(
+        code: String,
+        message: String,
+    ): Boolean = RiskSkipStore.isSkipEnabled() && classify(code, message) == RiskKind.BUSINESS_LIMIT
+
     fun enterOfflineIfNeeded(
         source: String,
         code: String,
         message: String,
     ): Boolean {
         if (!isOfflineRisk(code, message)) {
+            return false
+        }
+        // 1009 有二义性：`当前参与人数过多` 属于业务限流，不是账号风控。
+        // 这里统一豁免，调用方（ResChecker / TaskFlow / 各模块旁路）都不再进离线，
+        // 由任务层把这条任务记入"今日不再执行"并继续后面的任务。
+        // 判定放在唯一入口，避免每新增一个调用点就要重复补一次豁免。
+        if (isBusinessLimit(code, message)) {
+            RiskReport.report(
+                result = RiskReport.Result.SKIP_TODAY,
+                rpc = source,
+                code = code,
+                message = message,
+                note = "业务限流，不进入离线暂停",
+            )
             return false
         }
         if (!ApplicationHookConstants.isOffline()) {

@@ -6,7 +6,7 @@ import io.github.aoguai.sesameag.model.modelFieldExt.ChoiceModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.IntegerModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.IntegerModelField.MultiplyIntegerModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.SelectAndCountModelField
-import io.github.aoguai.sesameag.model.modelFieldExt.SelectModelField
+import io.github.aoguai.sesameag.model.modelFieldExt.RiskSkipTaskModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.StringModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.TimePointListModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.TimeWindowListModelField
@@ -57,7 +57,7 @@ class BaseModel : Model() {
         modelFields.addField(customRpcScheduleEnable) // 自定义RPC(配置文件+定时执行)
         modelFields.addField(autoSlideCaptchaEnabled) // 自动处理验证码（滑块/拼图）
         modelFields.addField(businessLimitSkipEnabled) // 业务限流自动跳过
-        modelFields.addField(businessLimitSkipModules) // 业务限流自动跳过 | 生效功能
+        modelFields.addField(businessLimitSkipTasks) // 业务限流自动跳过 | 今日已跳过
         modelFields.addField(debugMode) // 是否开启抓包调试模式
         modelFields.addField(logTotalSizeCapMb) // 日志归档总容量上限
         modelFields.addField(sendHookData) // 启用Hook数据转发
@@ -314,15 +314,17 @@ class BaseModel : Model() {
             )
 
         /**
-         * 允许自动跳过的功能范围；勾选表示开启，默认全选。
+         * 今日因业务限流被跳过的任务列表。
+         *
+         * 与自动黑名单同形态：初始为空，运行中真被限流挡住才逐条加入，次日 00:00 清空。
          */
-        val businessLimitSkipModules: SelectModelField =
-            SelectModelField(
-                "businessLimitSkipModules",
-                "业务限流自动跳过 | 生效功能",
-                LinkedHashSet<String?>(CustomSettings.getModuleList().map { it.id }),
-                CustomSettings.getModuleList(),
-                "勾选表示该功能遇到业务限流时自动跳过该条目；未勾选的功能维持原有暂停行为。",
+        val businessLimitSkipTasks: RiskSkipTaskModelField =
+            RiskSkipTaskModelField(
+                "businessLimitSkipTasks",
+                "业务限流自动跳过 | 今日已跳过",
+                "列表默认是空的，任务运行中遇到 1009「当前参与人数过多」这类业务限流时，" +
+                    "才会把被挡住的那一条具体任务加进来，其它任务继续执行；次日 00:00 自动清空。" +
+                    "取消勾选表示今天恢复执行该任务。",
             )
 
         /**

@@ -134,15 +134,9 @@ object ResChecker {
             // 特殊情况：如果是"人数过多"或"小鸡睡觉"等系统状态，我们认为这不是一个需要记录的"失败"
             val failureInfo = extractFailureInfo(jo)
             val silentFailure = isSilentFailure(failureInfo)
-            // 业务限流（1009 当前参与人数过多等）只跳过当前条目，不应触发全局离线暂停。
-            // 判定放在 enterOfflineIfNeeded 之前，否则 isSilentFailure 的豁免形同虚设。
-            // 仅在开关打开且该模块被勾选时生效，其余场景保持原有暂停行为。
-            val businessLimitExempt = silentFailure &&
-                RpcOfflineRisk.classify(failureInfo.code, failureInfo.desc) == RpcOfflineRisk.RiskKind.BUSINESS_LIMIT &&
-                RiskSkipStore.isModuleEnabledForSkip(tag)
-            if (!businessLimitExempt) {
-                RpcOfflineRisk.enterOfflineIfNeeded(tag, jo)
-            }
+            // 业务限流（1009 当前参与人数过多等）在 RpcOfflineRisk 内部统一豁免，
+            // 不会进入全局离线，这里保持原有调用顺序即可。
+            RpcOfflineRisk.enterOfflineIfNeeded(tag, jo)
             if (silentFailure) {
                 return false // 返回false，但不打印错误日志
             }

@@ -408,12 +408,17 @@ class TaskFlowEngine(
             val failureKey = if (confirmedUnchanged == false && failedAction.isNotBlank()) failedAction else key
             if (!failures.add(failureKey)) return
             val type = result.failureType ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
-            // 业务限流：开关打开且该模块被勾选时，首次即跳过并加入今日不再执行列表；
-            // 其余场景保持原有「停当前链路」处理，避免误伤真故障。
-            val businessLimitSkip = type == TaskRpcFailureType.BUSINESS_LIMIT &&
+            // 业务限流：只看类型不够——通用链路把 1009 归为 UNKNOWN_NEEDS_REVIEW，
+            // 所以再用纯函数按「code + 文案」判一次，命中即跳过该条并记入今日列表。
+            // 硬拦截（访问被拒绝等）不在此列，仍走原有停链路/离线逻辑。
+            val riskText = result.message.ifBlank { result.detail }
+            val businessLimit = type == TaskRpcFailureType.BUSINESS_LIMIT ||
+                RpcOfflineRisk.classify(result.code, riskText) == RpcOfflineRisk.RiskKind.BUSINESS_LIMIT
+            val businessLimitSkip = businessLimit &&
+                !result.stopCurrentRound &&
                 result.submissionStarted == false &&
                 confirmedUnchanged == null &&
-                RiskSkipStore.isModuleEnabledForSkip(adapter.moduleName)
+                RiskSkipStore.isSkipEnabled()
             val decision = when {
                 result.stopCurrentRound || confirmedUnchanged == false -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
                 businessLimitSkip -> TaskFlowDecision.BLACKLIST
