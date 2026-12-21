@@ -323,6 +323,7 @@ object PersistentScheduleRegistry {
         }
         val now = System.currentTimeMillis()
         val schedules = loadMutable()
+        var interrupted = false
         val recovered = schedules.map { schedule ->
             if (schedule.ownerUserId?.trim() == ownerUserId.trim() &&
                 schedule.sessionEpoch == sessionEpoch && schedule.state in activeModuleChildStates
@@ -330,11 +331,24 @@ object PersistentScheduleRegistry {
                 // QUEUED 也可能已交给 Worker，不能用旧执行态推断 RPC 未提交。
                 StoreAccess.afterTransaction { SystemWakeScheduler.cancelLaunchConfirmationTimeout(schedule.id) }
                 Log.error(TAG, "持久任务因宿主进程退出而中断[${schedule.name}] id=${schedule.id} state=${schedule.state}，保留业务待确认数据")
+                interrupted = true
                 schedule.withFailure("host_process_restarted_unconfirmed", now)
             } else schedule
         }
         if (recovered != schedules) save(recovered)
         recoveredExecutionsInProcess = true
+        if (interrupted) {
+            // 被宿主进程退出打断的计划**不自动重跑**：它可能已经提交过业务请求，重跑会重复提交。
+            // 但必须把下一次执行重新排上：FAILED 属于终态，reconcileUnlocked 只处理 SCHEDULED，
+            // 不重排的话整个自动化会一直停摆到用户手动点击，表现为「隔几小时重开宿主，任务不再跑」。
+            StoreAccess.afterTransaction {
+                runCatching {
+                    io.github.aoguai.sesameag.hook.ApplicationHook
+                        .scheduleNextExecutionInternal(System.currentTimeMillis(), afterNormalRun = true)
+                }.onFailure { Log.printStackTrace(TAG, "宿主重启后重排下一次执行失败", it) }
+                Log.record(TAG, "已重排下一次执行：本次中断的计划保留「未确认」记录，不自动重跑")
+            }
+        }
     }
 
     fun activateSession(
