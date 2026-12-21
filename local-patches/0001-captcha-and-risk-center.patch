@@ -1,5 +1,19 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index a629d873..cde46bef 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -68,6 +68,9 @@
+             android:enabled="true"
+             android:exported="true"
+             android:foregroundServiceType="specialUse">
++            <property
++                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
++                android:value="任务调度的跨进程命令与存储代理，需在后台保持可用" />
+             <intent-filter>
+                 <action android:name="io.github.aoguai.sesameag.action.BIND_COMMAND_SERVICE" />
+             </intent-filter>
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
-index 808bd13f..8df1f8eb 100644
+index 808bd13f..2fc35e3a 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
 @@ -29,6 +29,7 @@ import io.github.aoguai.sesameag.entity.AlipayVersion
@@ -93,6 +107,19 @@ index 808bd13f..8df1f8eb 100644
  
          fun deoptimizeClass(c: Class<*>) {
              for (m in c.getDeclaredMethods()) {
+@@ -1495,10 +1506,10 @@ class ApplicationHook {
+             batteryPermissionChecked = true
+             val context = appContext ?: return
+             if (!checkBatteryPermissions(context, General.MODULE_PACKAGE_NAME)) {
+-                record(TAG, "模块缺少忽略电池优化权限，请在模块首页授权")
++                record(TAG, "⚠️ 模块未加入电池优化白名单，后台会被冻结（首页权限卡可一键申请）")
+             }
+             if (!checkBatteryPermissions(context, General.PACKAGE_NAME)) {
+-                record(TAG, "目标应用缺少忽略电池优化权限，请在系统设置中授权")
++                record(TAG, "⚠️ 支付宝未加入电池优化白名单（设置→电池→无限制），后台任务会被系统冻结")
+             }
+         }
+ 
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationResumeCoordinator.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationResumeCoordinator.kt
 index 10f4222f..a42d8cd2 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationResumeCoordinator.kt
@@ -6503,7 +6530,7 @@ index a88cf660..d29d0047 100644
      private fun isRetryableRpcError(
          errorCode: String,
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt b/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
-index 070f2fe7..456a227c 100644
+index 070f2fe7..00ed6709 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
 @@ -6,6 +6,8 @@ import io.github.aoguai.sesameag.model.modelFieldExt.ChoiceModelField
@@ -6602,6 +6629,23 @@ index 070f2fe7..456a227c 100644
          /**
           * 是否开启抓包调试模式
           */
+@@ -318,10 +382,12 @@ class BaseModel : Model() {
+         /**
+          * 是否检查模块自身的电池优化豁免
+          */
+-        val batteryPerm: BooleanModelField =
+-            BooleanModelField("batteryPerm", "检查模块电池优化豁免", false).withDesc(
+-                "初始化时检查模块的电池优化豁免，缺失时记录日志；授权请通过模块首页的权限卡手动申请。",
+-            )
++         val batteryPerm: BooleanModelField =
++             BooleanModelField("batteryPerm", "检查电池优化豁免", true).withDesc(
++                 "初始化时检查模块与目标应用的电池优化豁免（「始终在后台运行」/无限制）；" +
++                     "缺少豁免时后台会被系统冻结，任务暂停到回前台才继续。" +
++                     "授权请通过模块首页的权限卡打开对应设置。",
++             )
+ 
+         /**
+          * 是否记录record日志
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/model/CustomSettings.kt b/app/src/main/java/io/github/aoguai/sesameag/model/CustomSettings.kt
 index 0f5140b7..3c23bc84 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/model/CustomSettings.kt
@@ -6802,6 +6846,94 @@ index 00000000..dc6d757b
 +
 +    override fun contains(id: String?): Boolean = UnsupportedTaskStore.containsEntry(id)
 +}
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/service/CommandService.kt b/app/src/main/java/io/github/aoguai/sesameag/service/CommandService.kt
+index e2d42221..beb32722 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/service/CommandService.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/service/CommandService.kt
+@@ -10,6 +10,7 @@ import android.content.Intent
+ import android.os.Binder
+ import android.os.Bundle
+ import android.os.IBinder
++import android.os.PowerManager
+ import android.os.Process
+ import android.os.RemoteCallbackList
+ import android.os.RemoteException
+@@ -74,6 +75,18 @@ class CommandService : Service() {
+     @Volatile
+     private var stopWhenIdle = false
+ 
++    /**
++     * 模块进程自己的唤醒锁。
++     *
++     * 宿主（支付宝）进程的锁管不到这个进程：它一旦被冻结，宿主那边所有同步 binder
++     * 调用（配置读写、[isExecutionAllowed] 鉴权）都会无限阻塞，表现为「切后台任务
++     * 不执行、回前台立刻继续」。
++     */
++    private var processLock: PowerManager.WakeLock? = null
++
++    /** 是否已经处于前台服务状态，避免重复 startForeground。 */
++    private var isForeground = false
++
+     @Volatile
+     private var captureSessionProvider: ICaptureSession? = null
+ 
+@@ -345,6 +358,17 @@ class CommandService : Service() {
+ 
+         Log.d(TAG, "CommandService onCreate")
+         LsposedServiceManager.init()
++        // 模块进程自持唤醒锁：宿主的所有配置读写与鉴权都是同步 binder 到本进程，
++        // 本进程被冻结就等于整个任务流程卡死。
++        runCatching {
++            val powerManager = getSystemService(POWER_SERVICE) as PowerManager
++            processLock = powerManager
++                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Sesame:ModuleProcess")
++                .apply {
++                    setReferenceCounted(false)
++                    acquire()
++                }
++        }
+         // 身份确认也会绑定此服务；执行器只在实际启动命令服务或注册监听时初始化。
+     }
+ 
+@@ -368,6 +392,15 @@ class CommandService : Service() {
+         Log.d(TAG, "CommandService onBind")
+         io.github.aoguai.sesameag.util.ModuleDiagnostics.event("command_service", "bound", "action=${intent?.action}")
+         stopWhenIdle = false
++        // 被宿主绑定时提升为前台服务：否则本进程处于 cached 状态，切后台会被系统
++        // 冻结，宿主那边所有同步 binder 调用跟着无限阻塞。提升失败也不能影响绑定。
++        if (!isForeground) {
++            runCatching {
++                createNotificationChannel()
++                startForeground(NOTIFICATION_ID, createNotification())
++                isForeground = true
++            }.onFailure { Log.d(TAG, "绑定期提升前台服务失败: ${it.message}") }
++        }
+         return binder
+     }
+ 
+@@ -379,9 +412,10 @@ class CommandService : Service() {
+ 
+     @SuppressLint("ForegroundServiceType")
+     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+-        // 普通命令路径通过 startForegroundService 启动；仅身份绑定不提升为前台服务。
++        // 普通命令路径通过 startForegroundService 启动；绑定期也会提升（见 onBind）。
+         createNotificationChannel()
+         startForeground(NOTIFICATION_ID, createNotification())
++        isForeground = true
+         if (shellManager == null) {
+             serviceScope.launch {
+                 try {
+@@ -412,6 +446,10 @@ class CommandService : Service() {
+     override fun onDestroy() {
+         super.onDestroy()
+ //        Log.d(TAG, "CommandService onDestroy")
++        runCatching {
++            processLock?.let { if (it.isHeld) it.release() }
++        }
++        processLock = null
+         stopForeground(STOP_FOREGROUND_REMOVE)
+         shellManager = null
+         captureSessionProvider = null
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/storage/StoreAccess.kt b/app/src/main/java/io/github/aoguai/sesameag/storage/StoreAccess.kt
 index 7e747418..0bf686aa 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/storage/StoreAccess.kt

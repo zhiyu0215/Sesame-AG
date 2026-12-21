@@ -1506,10 +1506,10 @@ class ApplicationHook {
             batteryPermissionChecked = true
             val context = appContext ?: return
             if (!checkBatteryPermissions(context, General.MODULE_PACKAGE_NAME)) {
-                record(TAG, "模块缺少忽略电池优化权限，请在模块首页授权")
+                record(TAG, "⚠️ 模块未加入电池优化白名单，后台会被冻结（首页权限卡可一键申请）")
             }
             if (!checkBatteryPermissions(context, General.PACKAGE_NAME)) {
-                record(TAG, "目标应用缺少忽略电池优化权限，请在系统设置中授权")
+                record(TAG, "⚠️ 支付宝未加入电池优化白名单（设置→电池→无限制），后台任务会被系统冻结")
             }
         }
 

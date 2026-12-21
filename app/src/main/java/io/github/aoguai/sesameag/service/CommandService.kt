@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.Process
 import android.os.RemoteCallbackList
 import android.os.RemoteException
@@ -73,6 +74,18 @@ class CommandService : Service() {
 
     @Volatile
     private var stopWhenIdle = false
+
+    /**
+     * 模块进程自己的唤醒锁。
+     *
+     * 宿主（支付宝）进程的锁管不到这个进程：它一旦被冻结，宿主那边所有同步 binder
+     * 调用（配置读写、[isExecutionAllowed] 鉴权）都会无限阻塞，表现为「切后台任务
+     * 不执行、回前台立刻继续」。
+     */
+    private var processLock: PowerManager.WakeLock? = null
+
+    /** 是否已经处于前台服务状态，避免重复 startForeground。 */
+    private var isForeground = false
 
     @Volatile
     private var captureSessionProvider: ICaptureSession? = null
@@ -345,6 +358,17 @@ class CommandService : Service() {
 
         Log.d(TAG, "CommandService onCreate")
         LsposedServiceManager.init()
+        // 模块进程自持唤醒锁：宿主的所有配置读写与鉴权都是同步 binder 到本进程，
+        // 本进程被冻结就等于整个任务流程卡死。
+        runCatching {
+            val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+            processLock = powerManager
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Sesame:ModuleProcess")
+                .apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+        }
         // 身份确认也会绑定此服务；执行器只在实际启动命令服务或注册监听时初始化。
     }
 
@@ -368,6 +392,15 @@ class CommandService : Service() {
         Log.d(TAG, "CommandService onBind")
         io.github.aoguai.sesameag.util.ModuleDiagnostics.event("command_service", "bound", "action=${intent?.action}")
         stopWhenIdle = false
+        // 被宿主绑定时提升为前台服务：否则本进程处于 cached 状态，切后台会被系统
+        // 冻结，宿主那边所有同步 binder 调用跟着无限阻塞。提升失败也不能影响绑定。
+        if (!isForeground) {
+            runCatching {
+                createNotificationChannel()
+                startForeground(NOTIFICATION_ID, createNotification())
+                isForeground = true
+            }.onFailure { Log.d(TAG, "绑定期提升前台服务失败: ${it.message}") }
+        }
         return binder
     }
 
@@ -379,9 +412,10 @@ class CommandService : Service() {
 
     @SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // 普通命令路径通过 startForegroundService 启动；仅身份绑定不提升为前台服务。
+        // 普通命令路径通过 startForegroundService 启动；绑定期也会提升（见 onBind）。
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, createNotification())
+        isForeground = true
         if (shellManager == null) {
             serviceScope.launch {
                 try {
@@ -412,6 +446,10 @@ class CommandService : Service() {
     override fun onDestroy() {
         super.onDestroy()
 //        Log.d(TAG, "CommandService onDestroy")
+        runCatching {
+            processLock?.let { if (it.isHeld) it.release() }
+        }
+        processLock = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         shellManager = null
         captureSessionProvider = null

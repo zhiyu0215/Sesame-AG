@@ -68,6 +68,9 @@
             android:enabled="true"
             android:exported="true"
             android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="任务调度的跨进程命令与存储代理，需在后台保持可用" />
             <intent-filter>
                 <action android:name="io.github.aoguai.sesameag.action.BIND_COMMAND_SERVICE" />
             </intent-filter>
