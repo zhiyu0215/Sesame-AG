@@ -1,5 +1,5 @@
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
-index 808bd13f..2670834a 100644
+index 808bd13f..468b2688 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
 @@ -29,6 +29,7 @@ import io.github.aoguai.sesameag.entity.AlipayVersion
@@ -10,6 +10,15 @@ index 808bd13f..2670834a 100644
  import io.github.aoguai.sesameag.hook.internal.AlipayMiniMarkHelper
  import io.github.aoguai.sesameag.hook.internal.AuthCodeHelper
  import io.github.aoguai.sesameag.hook.internal.LocationHelper
+@@ -84,7 +85,7 @@ import io.github.aoguai.sesameag.util.PermissionUtil.checkBatteryPermissions
+ import io.github.aoguai.sesameag.util.TimeTriggerEvaluator
+ import io.github.aoguai.sesameag.util.TimeTriggerParser
+ import io.github.aoguai.sesameag.util.TimeUtil
+-import io.github.aoguai.sesameag.util.WakeLockManager
++import io.github.aoguai.sesameag.util.ExecutionWakeGuard
+ import io.github.aoguai.sesameag.util.WorkflowRootGuard
+ import io.github.aoguai.sesameag.util.friend.FriendRepository
+ import io.github.aoguai.sesameag.util.maps.UserMap
 @@ -298,6 +299,8 @@ class ApplicationHook {
                          AlipayMiniMarkHelper.init(classLoader!!)
                          LocationHelper.init(classLoader!!)
@@ -19,6 +28,58 @@ index 808bd13f..2670834a 100644
  
                          initVersionInfo(packageName)
                          // Service 可能已在身份确认期间创建，补接被延后的初始化。
+@@ -1045,36 +1048,26 @@ class ApplicationHook {
+                         }
+ 
+                         val models = Model.modelArray.filterNotNull()
+-                        // 定时 Receiver 只持短锁；用户开启 stayAwake 时才在主任务执行期间续期。
+-                        val executionLease =
+-                            appContext
+-                                ?.takeIf { BaseModel.stayAwake.value == true }
+-                                ?.let { context ->
+-                                    WakeLockManager.acquire(
+-                                        context = context,
+-                                        timeoutMs = PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS,
+-                                        source = "main_task",
+-                                        scheduleId = activePersistentScheduleId,
+-                                    )
+-                                }
+-                        val leaseRenewal = executionLease?.let { lease ->
+-                            launch(Dispatchers.Default) {
+-                                while (isActive) {
+-                                    delay(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS / 2)
+-                                    if (BaseModel.stayAwake.value != true) {
+-                                        lease.close()
+-                                        break
+-                                    }
+-                                    if (!lease.renew(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS)) break
+-                                }
++                        // 执行期保活：默认由「后台执行保障」开启，与「保持唤醒」偏好解耦。
++                        // 不持锁时宿主进程在后台会被系统冻结，任务会静止到回到前台才继续。
++                        val guardEnabled = BaseModel.backgroundExecutionGuard.value == true ||
++                            BaseModel.stayAwake.value == true
++                        val executionGuard =
++                            if (guardEnabled) {
++                                ExecutionWakeGuard.start(
++                                    context = appContext,
++                                    source = "main_task",
++                                    scheduleId = activePersistentScheduleId,
++                                )
++                            } else {
++                                Log.record(TAG, "⚠️ 后台执行保障与保持唤醒均已关闭，后台执行可能被系统冻结")
++                                null
+                             }
+-                        }
+                         try {
+                             CoroutineTaskRunner(models).run(isFirst = true)
+                             mainTaskRunCompletedAtMs = System.currentTimeMillis()
+                         } finally {
+-                            leaseRenewal?.cancel()
+-                            executionLease?.close()
++                            executionGuard?.close()
+                         }
+                         activePersistentScheduleId?.let { scheduleId ->
+                             PersistentScheduleRegistry.markFired(appContext, scheduleId)
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHookConstants.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHookConstants.kt
 index 4da90109..33ad14d4 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHookConstants.kt
@@ -6510,6 +6571,132 @@ index f919cf59..c8869844 100644
          if (targetProcess && ApplicationHookConstants.isOffline()) {
              Log.record(TAG, "离线状态中，延后持久任务[${schedule.name}] source=$source")
              return RouteResult.DEFERRED
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartSchedulerManager.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartSchedulerManager.kt
+index 5211c62b..4083cc2c 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartSchedulerManager.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/hook/keepalive/SmartSchedulerManager.kt
+@@ -2,8 +2,8 @@ package io.github.aoguai.sesameag.hook.keepalive
+ 
+ import android.annotation.SuppressLint
+ import android.content.Context
+-import android.os.PowerManager
+ import io.github.aoguai.sesameag.model.BaseModel
++import io.github.aoguai.sesameag.util.ExecutionWakeGuard
+ import io.github.aoguai.sesameag.util.Log
+ import io.github.aoguai.sesameag.util.TimeUtil
+ import kotlinx.coroutines.CancellationException
+@@ -28,7 +28,6 @@ import java.util.concurrent.atomic.AtomicInteger
+  */
+ object SmartSchedulerManager {
+     private const val TAG = "SmartScheduler"
+-    private const val WAKELOCK_TAG = "Sesame:SchedulerLock"
+ 
+     // 独立的协程作用域，使用 SupervisorJob 确保单个任务崩溃不影响其他任务
+     // 改为可重新创建
+@@ -47,7 +46,7 @@ object SmartSchedulerManager {
+     private val taskIdGenerator = AtomicInteger(0)
+ 
+     @SuppressLint("StaticFieldLeak")
+-    private var powerManager: PowerManager? = null
++    private var appContextRef: Context? = null
+ 
+     // 初始化检查
+     @Volatile
+@@ -58,9 +57,9 @@ object SmartSchedulerManager {
+         if (isInitialized && _scope?.isActive == true) return
+         try {
+             val appContext = context.applicationContext ?: context
+-            powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
++            appContextRef = appContext
+             isInitialized = true
+-            Log.record(TAG, "✅ 调度器已初始化 (Coroutines + WakeLock)")
++            Log.record(TAG, "✅ 调度器已初始化 (Coroutines + 执行期保活)")
+         } catch (e: Exception) {
+             Log.error(TAG, "初始化失败: ${e.message}")
+         }
+@@ -90,7 +89,7 @@ object SmartSchedulerManager {
+         val finalDelay = if (delayMillis < 0) 0L else delayMillis
+ 
+         val job = scope.launch {
+-            var executionWakeLock: PowerManager.WakeLock? = null
++            var executionGuard: ExecutionWakeGuard.Guard? = null
+             Log.record(TAG, "⏳ 任务调度: [$taskName] | ID:$taskId | 延迟: ${TimeUtil.formatDuration(finalDelay)}")
+             Log.record( ">".repeat(40))
+ 
+@@ -100,22 +99,33 @@ object SmartSchedulerManager {
+ 
+                 if (isActive) {
+                     Log.record(TAG, "▶️ 开始执行: [$taskName] | ID:$taskId")
+-                    executionWakeLock = if (BaseModel.stayAwake.value == true) {
+-                        acquireWakeLock(PersistentScheduleDefaults.DEFAULT_EXECUTION_WAKELOCK_MS)
+-                    } else {
+-                        null
+-                    }
++                    val guardEnabled = BaseModel.backgroundExecutionGuard.value == true ||
++                        BaseModel.stayAwake.value == true
++                    // 执行期保活：调度触发后同样需要持锁续期，否则后台会被系统冻结。
++                    val guard =
++                        if (guardEnabled) {
++                            ExecutionWakeGuard.start(
++                                context = appContextRef,
++                                source = "smart_scheduler:$taskName",
++                                timeoutMs = PersistentScheduleDefaults.DEFAULT_EXECUTION_WAKELOCK_MS,
++                            )
++                        } else {
++                            null
++                        }
++                    executionGuard = guard
+                     // 调度回调不触碰 UI，保持在后台调度执行，避免占用宿主主线程造成 ANR。
+                     try {
+                         block()
+                     } catch (e: Exception) {
+                         Log.error(TAG, "❌ 任务执行异常 [$taskName]: ${e.message}")
++                    } finally {
++                        executionGuard?.close()
+                     }
+                 }
+             } catch (e: CancellationException) {
+                 Log.record(TAG, "🚫 任务已取消: [$taskName] | ID:$taskId")
+             } finally {
+-                releaseWakeLock(executionWakeLock)
++                executionGuard?.close()
+                 taskMap.remove(taskId)
+                 if (namedTasks[taskName] == taskId) {
+                     namedTasks.remove(taskName)
+@@ -145,33 +155,6 @@ object SmartSchedulerManager {
+         namedTasks.clear()
+     }
+ 
+-    /**
+-     * 申请唤醒锁
+-     * PARTIAL_WAKE_LOCK: 保持 CPU 运行，屏幕可以关闭，键盘灯可以关闭。
+-     */
+-    private fun acquireWakeLock(timeout: Long): PowerManager.WakeLock? {
+-        return try {
+-            val wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG)
+-            wakeLock?.setReferenceCounted(false)
+-            // 设置超时时间，防止逻辑 bug 导致永久持锁耗电
+-            wakeLock?.acquire(timeout)
+-            wakeLock
+-        } catch (e: Exception) {
+-            Log.error(TAG, "申请 WakeLock 失败: ${e.message}")
+-            null
+-        }
+-    }
+-
+-    private fun releaseWakeLock(wakeLock: PowerManager.WakeLock?) {
+-        try {
+-            if (wakeLock?.isHeld == true) {
+-                wakeLock.release()
+-            }
+-        } catch (e: Exception) {
+-            // 忽略释放异常
+-        }
+-    }
+-
+     fun cleanup() {
+         _scope?.cancel()
+         _scope = null
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt
 index a88cf660..d29d0047 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt
@@ -6524,7 +6711,7 @@ index a88cf660..d29d0047 100644
      private fun isRetryableRpcError(
          errorCode: String,
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt b/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
-index 070f2fe7..8f2aec79 100644
+index 070f2fe7..cab9e10c 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
 @@ -6,6 +6,8 @@ import io.github.aoguai.sesameag.model.modelFieldExt.ChoiceModelField
@@ -6536,7 +6723,15 @@ index 070f2fe7..8f2aec79 100644
  import io.github.aoguai.sesameag.model.modelFieldExt.StringModelField
  import io.github.aoguai.sesameag.model.modelFieldExt.TimePointListModelField
  import io.github.aoguai.sesameag.model.modelFieldExt.TimeWindowListModelField
-@@ -54,6 +56,11 @@ class BaseModel : Model() {
+@@ -34,6 +36,7 @@ class BaseModel : Model() {
+     override fun getFields(): ModelFields {
+         val modelFields = ModelFields()
+         modelFields.addField(stayAwake) // 是否保持唤醒状态
++        modelFields.addField(backgroundExecutionGuard) // 后台执行保障（执行期持锁续期）
+         modelFields.addField(manualTriggerAutoSchedule) // 手动触发是否自动安排下次执行
+         modelFields.addField(checkInterval) // 执行间隔时间
+         modelFields.addField(offlineCooldown) // 离线冷却时间
+@@ -54,6 +57,11 @@ class BaseModel : Model() {
          modelFields.addField(errNotify) // 异常通知开关
          modelFields.addField(setMaxErrorCount) // 异常次数阈值
          modelFields.addField(customRpcScheduleEnable) // 自定义RPC(配置文件+定时执行)
@@ -6548,7 +6743,25 @@ index 070f2fe7..8f2aec79 100644
          modelFields.addField(debugMode) // 是否开启抓包调试模式
          modelFields.addField(logTotalSizeCapMb) // 日志归档总容量上限
          modelFields.addField(sendHookData) // 启用Hook数据转发
-@@ -293,6 +300,62 @@ class BaseModel : Model() {
+@@ -97,6 +105,17 @@ class BaseModel : Model() {
+                 "任务执行时保持 CPU 唤醒，不保持屏幕常亮。",
+             )
+ 
++        /**
++         * 后台执行保障：执行期持 CPU 锁并续期，避免进程在后台被系统冻结。
++         *
++         * 与 [stayAwake] 的区别：那个是用户省电偏好；这个是「切到后台任务还能继续跑」的前提。
++         */
++        val backgroundExecutionGuard: BooleanModelField =
++            BooleanModelField("backgroundExecutionGuard", "后台执行保障", true).withDesc(
++                "任务执行期间持续持有 CPU 唤醒锁并自动续期，切到后台或熄屏也会继续执行。" +
++                    "关闭后更省电，但系统可能在后台冻结进程，导致任务暂停到回到前台才继续。",
++            )
++
+         /**
+          * //手动触发是否自动安排下次执行
+          */
+@@ -293,6 +312,62 @@ class BaseModel : Model() {
                  "网络或 RPC 连续异常达到该次数后进入离线冷却，并可结合异常通知提醒。",
              )
  
@@ -6850,6 +7063,42 @@ index 7e747418..0bf686aa 100644
      internal fun remove(file: StoreFile): Boolean = transaction {
          if (remote) remoteSession.get()!!.remove(file.collection, file.owner, file.resourceName)
          else file.localFile().let { target ->
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt b/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt
+index 799200cd..831b2681 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt
+@@ -21,7 +21,7 @@ import io.github.aoguai.sesameag.util.Notify.sendAlert
+ import io.github.aoguai.sesameag.util.Notify.startTaskRunning
+ import io.github.aoguai.sesameag.util.Notify.updateRunningNextExec
+ import io.github.aoguai.sesameag.util.TimeUtil
+-import io.github.aoguai.sesameag.util.WakeLockManager
++import io.github.aoguai.sesameag.util.ExecutionWakeGuard
+ import io.github.aoguai.sesameag.util.WorkflowRootGuard
+ import kotlinx.coroutines.*
+ import java.util.concurrent.ConcurrentHashMap
+@@ -357,7 +357,7 @@ abstract class ModelTask : Model() {
+             checkNotNull(state.scope).launch(report.context, start = CoroutineStart.LAZY) {
+                 state.predecessors.joinAll()
+                 report.executionJob = currentCoroutineContext()[Job]
+-                var lease: WakeLockManager.WakeLockLease? = null
++                var lease: ExecutionWakeGuard.Guard? = null
+                 try {
+                     workflowQueue.submit {
+                         ensureActive()
+@@ -381,8 +381,11 @@ abstract class ModelTask : Model() {
+                             recordModuleCheckMessage("💤 模块休眠时间【${BaseModel.modelSleepTime.value}】停止执行${getName()}持久子任务！")
+                             TaskExecutionOutcome.SKIPPED
+                         } else {
+-                            lease = WakeLockManager.acquire(context, PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS,
+-                                source = source, scheduleId = scheduleId)
++                            lease = ExecutionWakeGuard.start(
++                                context = context,
++                                source = source,
++                                scheduleId = scheduleId,
++                            )
+                             withContext(report.context) { block() }
+                         }
+                         ensureActive()
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 index 64418a2f..42fb3fcd 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
@@ -7090,6 +7339,86 @@ index b2d7e7b3..071e8344 100644
  
              var refresh = false
              val waiting = linkedMapOf<String, Long>()
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionWakeGuard.kt b/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionWakeGuard.kt
+new file mode 100644
+index 00000000..39bda80f
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionWakeGuard.kt
+@@ -0,0 +1,74 @@
++package io.github.aoguai.sesameag.util
++
++import android.content.Context
++import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleDefaults
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.isActive
++import kotlinx.coroutines.launch
++import java.util.concurrent.atomic.AtomicBoolean
++
++/**
++ * 任务执行期间的 CPU 保活守卫。
++ *
++ * 为什么必须有：宿主（支付宝）在后台时进程会被系统降为 cached 并被冻结（Android 12+ 的
++ * cached app freezer），或在熄屏后进入深度休眠。进程一被冻结，所有线程（包括正在跑的任务
++ * 协程与同步 Binder 调用）都会静止，表现为「切到后台任务就暂停，回到前台接着跑」。
++ * 持有 PARTIAL_WAKE_LOCK 的进程不会被判定为可冻结进程，因此执行期必须持锁并在执行
++ * 过程中持续续期（单次 acquire 有超时，任务跑得久就会过期释放）。
++ *
++ * 与「保持唤醒」开关的区别：那个是用户偏好；这里是执行正确性的前提，默认开启，
++ * 用户可在设置里关闭以换取省电（代价是后台可能被冻结）。
++ */
++object ExecutionWakeGuard {
++    private const val TAG = "ExecutionWakeGuard"
++    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
++
++    class Guard internal constructor(
++        private val lease: WakeLockManager.WakeLockLease,
++        private val renewal: Job,
++        private val source: String,
++    ) : AutoCloseable {
++        private val closed = AtomicBoolean(false)
++
++        override fun close() {
++            if (!closed.compareAndSet(false, true)) return
++            renewal.cancel()
++            lease.close()
++            Log.record(TAG, "🛡️ 执行期保活已结束[source=$source]")
++        }
++    }
++
++    /**
++     * 执行前调用，[AutoCloseable.close] 释放。拿不到锁时返回 null，不影响任务继续。
++     */
++    fun start(
++        context: Context?,
++        source: String,
++        scheduleId: String? = null,
++        timeoutMs: Long = PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS,
++    ): Guard? {
++        if (context == null) return null
++        val lease = WakeLockManager.acquire(
++            context = context,
++            timeoutMs = timeoutMs,
++            source = source,
++            scheduleId = scheduleId,
++        )
++        // 锁续期：每次在到期前一半时间重新 acquire 同等时长，直到守卫关闭。
++        val renewal = scope.launch {
++            while (isActive) {
++                delay((timeoutMs / 2).coerceAtLeast(1_000L))
++                if (!lease.renew(timeoutMs)) {
++                    Log.record(TAG, "⚠️ 执行期保活续期失败，任务可能被系统冻结[source=$source]")
++                    break
++                }
++            }
++        }
++        Log.record(TAG, "🛡️ 执行期保活已启动[source=$source timeout=${timeoutMs}ms]")
++        return Guard(lease, renewal, source)
++    }
++}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/Files.kt b/app/src/main/java/io/github/aoguai/sesameag/util/Files.kt
 index 5681c5b0..56a1869a 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/Files.kt

@@ -36,6 +36,7 @@ class BaseModel : Model() {
     override fun getFields(): ModelFields {
         val modelFields = ModelFields()
         modelFields.addField(stayAwake) // 是否保持唤醒状态
+        modelFields.addField(backgroundExecutionGuard) // 后台执行保障（执行期持锁续期）
         modelFields.addField(manualTriggerAutoSchedule) // 手动触发是否自动安排下次执行
         modelFields.addField(checkInterval) // 执行间隔时间
         modelFields.addField(offlineCooldown) // 离线冷却时间
@@ -102,6 +103,17 @@ class BaseModel : Model() {
         val stayAwake: BooleanModelField =
             BooleanModelField("stayAwake", "保持唤醒", false).withDesc(
                 "任务执行时保持 CPU 唤醒，不保持屏幕常亮。",
+            )
+
+        /**
+         * 后台执行保障：执行期持 CPU 锁并续期，避免进程在后台被系统冻结。
+         *
+         * 与 [stayAwake] 的区别：那个是用户省电偏好；这个是「切到后台任务还能继续跑」的前提。
+         */
+        val backgroundExecutionGuard: BooleanModelField =
+            BooleanModelField("backgroundExecutionGuard", "后台执行保障", true).withDesc(
+                "任务执行期间持续持有 CPU 唤醒锁并自动续期，切到后台或熄屏也会继续执行。" +
+                    "关闭后更省电，但系统可能在后台冻结进程，导致任务暂停到回到前台才继续。",
             )
 
         /**
