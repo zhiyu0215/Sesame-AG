@@ -106,6 +106,25 @@ index 10f4222f..a42d8cd2 100644
          if (!ApplicationHook.reconcileHostSession(resumeSource)) return false
          if (!ApplicationHookConstants.isOffline()) return false
  
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt
+index a732b51f..366737c7 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/hook/RequestManager.kt
+@@ -148,7 +148,13 @@ object RequestManager {
+             return RpcRequestOutcome.Failure("返回数据为空")
+         } else {
+             val response = runCatching { JSONObject(result) }.getOrNull()
+-            if (response != null && (RpcDailyCircuit.isStopResponse(response) || RpcOfflineRisk.isHardBlocked(response))) {
++            // 自动跳过开关打开时 isHardBlocked/isStopResponse 都会返回 false（不让风控打断整轮），
++            // 但仍不能把风控响应当成 Success 交给调用方——那会让任务误判已完成。
++            // 这里用 Stopped 原样回传响应体，由任务层按 code/文案识别后跳过这一条。
++            val autoSkipRisk = response != null && RpcOfflineRisk.isOfflineRisk(response)
++            if (response != null &&
++                (RpcDailyCircuit.isStopResponse(response) || RpcOfflineRisk.isHardBlocked(response) || autoSkipRisk)
++            ) {
+                 if (RpcDailyCircuit.isStopResponse(response)) rpcBlockedCount.incrementAndGet()
+                 return RpcRequestOutcome.Stopped(result)
+             }
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaDialogHook.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaDialogHook.kt
 new file mode 100644
 index 00000000..eda9ecd6
@@ -6457,6 +6476,41 @@ index db96bb9e..31cb42e5 100644
      }
  
      fun activateSession(
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt
+index f434e66b..b30bbb05 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt
+@@ -6,6 +6,7 @@ import io.github.aoguai.sesameag.storage.StoreAccess
+ import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
+ import io.github.aoguai.sesameag.hook.AccountSessionIdentity
+ import io.github.aoguai.sesameag.util.Log
++import io.github.aoguai.sesameag.util.RpcOfflineRisk
+ import io.github.aoguai.sesameag.task.TaskExecutionReport
+ import io.github.aoguai.sesameag.util.maps.UserMap
+ import org.json.JSONObject
+@@ -16,8 +17,11 @@ object RpcDailyCircuit {
+     const val STOP_REASON = "rpc_daily_risk_stop"
+ 
+     fun isStopResponse(response: JSONObject): Boolean =
+-        response.optString("offlineReason") == STOP_REASON ||
+-            response.optJSONObject("_taskFlowStopObject")?.let(::isStopResponse) == true
++        // 自动跳过开关打开时，连历史上已经打上的「今日停止」标识也一并失效：
++        // 要求是任何风控都不打断整个大任务，只跳过被挡住的那一条。
++        !RpcOfflineRisk.isAutoSkipEnabled() &&
++            (response.optString("offlineReason") == STOP_REASON ||
++                response.optJSONObject("_taskFlowStopObject")?.let(::isStopResponse) == true)
+ 
+     internal fun captureIdentity(): AccountSessionIdentity = TaskExecutionReport.current()?.identity ?: AccountSessionIdentity(
+         UserMap.currentUid?.trim().orEmpty(),
+@@ -46,6 +50,8 @@ object RpcDailyCircuit {
+     }
+ 
+     internal fun markBlockedToday(identity: AccountSessionIdentity, method: String?) = StoreAccess.transaction {
++        // 开关打开时不再产生新的「今日停止」标识，否则后续任务直接拿不到结果、整轮被打断。
++        if (RpcOfflineRisk.isAutoSkipEnabled()) return@transaction
+         if (!isCurrent(identity) || method.isNullOrBlank()) return@transaction
+         val userId = identity.userId
+         runCatching {
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt
 index a88cf660..d29d0047 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt
@@ -6560,7 +6614,7 @@ index 7e747418..0bf686aa 100644
          if (remote) remoteSession.get()!!.remove(file.collection, file.owner, file.resourceName)
          else file.localFile().let { target ->
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
-index 64418a2f..5df4b554 100644
+index 64418a2f..bdd394aa 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 @@ -9,6 +9,8 @@ import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
@@ -6572,24 +6626,27 @@ index 64418a2f..5df4b554 100644
  import io.github.aoguai.sesameag.model.BaseModel
  import io.github.aoguai.sesameag.model.CustomSettings
  import io.github.aoguai.sesameag.model.Model
-@@ -26,6 +28,7 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
+@@ -26,6 +28,8 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
  import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
  import io.github.aoguai.sesameag.util.Log
  import io.github.aoguai.sesameag.util.Notify.updateRunningTaskOrder
++import io.github.aoguai.sesameag.util.RiskSkipTally
 +import io.github.aoguai.sesameag.util.SessionWakeLock
  import io.github.aoguai.sesameag.util.TimeUtil
  import kotlinx.coroutines.CancellationException
  import kotlinx.coroutines.CoroutineScope
-@@ -86,6 +89,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -86,6 +90,10 @@ class CoroutineTaskRunner(allModels: List<Model>) {
      ) = coroutineScope { // 使用 coroutineScope 创建子作用域
          val startTime = SystemClock.elapsedRealtime()
          var finishedNormally = false
 +        // 每轮开始续一次存活锁：进程只要不被冻结，后台调度和执行期定时器才跑得起来。
 +        SessionWakeLock.refresh()
++        // 风控跳过只在本轮内统计，摘要输出后即失效，不落盘。
++        RiskSkipTally.reset()
          val activeSession = AccountSessionCoordinator.currentSession()
          runSessionOwnerUserId = activeSession?.userId
          runSessionEpoch = activeSession?.sessionEpoch ?: 0L
-@@ -534,6 +539,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -534,6 +542,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                      else -> "连续 ${idleMs}ms 无执行活动，超过 ${timeoutMs}ms"
                  }
                  val stage = task.executionStartupStage(job) ?: "未取得启动阶段"
@@ -6598,7 +6655,7 @@ index 64418a2f..5df4b554 100644
                  Log.record(TAG, "⏸ 中断任务: $taskId，原因: $reason，最后阶段：$stage")
                  return if (interrupted) TaskExecutionOutcome.CANCELLED else TaskExecutionOutcome.FAILED
              }
-@@ -554,6 +561,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -554,6 +564,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          }
      }
  
@@ -6628,7 +6685,7 @@ index 64418a2f..5df4b554 100644
      private fun recordTaskOutcome(
          taskId: String,
          roundStartTime: Long,
-@@ -593,11 +623,15 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -593,11 +626,15 @@ class CoroutineTaskRunner(allModels: List<Model>) {
              }
              TaskExecutionOutcome.CANCELLED -> {
                  cancelledCount.incrementAndGet()
@@ -6646,7 +6703,7 @@ index 64418a2f..5df4b554 100644
              }
          }
      }
-@@ -619,6 +653,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -619,6 +656,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          skippedCount.set(0)
          cancelledCount.set(0)
          deferredCount.set(0)
@@ -6655,7 +6712,7 @@ index 64418a2f..5df4b554 100644
          allTasksSucceeded.set(true)
          timedTaskCount.set(0)
          executionTimeMs.set(0L)
-@@ -661,6 +697,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -661,6 +700,18 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          Log.summary(TAG, "=== 执行统计 (并发模式) ===")
          Log.summary(TAG, "总耗时: ${totalTime}ms")
          Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
@@ -6666,26 +6723,77 @@ index 64418a2f..5df4b554 100644
 +        if (deferredNotes.isNotEmpty()) {
 +            Log.summary(TAG, "续接详情: " + deferredNotes.entries.joinToString("；") { "${it.key}(${it.value})" })
 +        }
++        // 风控命中不再停整轮，但它确实挡掉了一些任务，摘要里必须写清楚挡了哪些、之后有没有继续跑。
++        if (RiskSkipTally.count > 0) {
++            Log.summary(TAG, "风控: 命中 ${RiskSkipTally.count} 次，均只跳过对应任务、未中断运行")
++            Log.summary(TAG, "风控跳过详情: ${RiskSkipTally.detail()}")
++        }
          if (count > 0) {
              val elapsed = executionTimeMs.get()
              Log.summary(TAG, "计时模块: $count | 执行累计: ${elapsed}ms | 平均耗时: %.0fms".format(elapsed.toDouble() / count))
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/antFarm/AntFarm.kt b/app/src/main/java/io/github/aoguai/sesameag/task/antFarm/AntFarm.kt
+index cbd68b17..240e969b 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/task/antFarm/AntFarm.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/task/antFarm/AntFarm.kt
+@@ -79,6 +79,7 @@ import io.github.aoguai.sesameag.util.JsonUtil
+ import io.github.aoguai.sesameag.util.Log
+ import io.github.aoguai.sesameag.util.RandomUtil
+ import io.github.aoguai.sesameag.util.ResChecker
++import io.github.aoguai.sesameag.util.RiskReport
+ import io.github.aoguai.sesameag.util.RpcOfflineRisk
+ import io.github.aoguai.sesameag.util.TaskBlacklist
+ import io.github.aoguai.sesameag.util.TimeCounter
+@@ -7038,10 +7039,27 @@ modelFields.addField(
+         authLikeSnapshot: ApplicationHookConstants.AuthLikeOfflineSnapshot?
+     ) {
+         val riskContext = resolveSpecialFoodRiskContext(jo, authLikeSnapshot)
++        // 开关打开时不再声称"停止本轮"：这条风控只让当前这一次美食操作失败，后续任务照跑。
++        // 次数由任务层统一统计，这里只补一条风控中心日志，避免同一事件重复计数。
++        val autoSkip = RpcOfflineRisk.isAutoSkipEnabled()
++        if (autoSkip) {
++            val businessLimit = RpcOfflineRisk.classify(riskContext.sourceCode, riskContext.sourceMessage) ==
++                RpcOfflineRisk.RiskKind.BUSINESS_LIMIT
++            RiskReport.report(
++                result = RiskReport.Result.SKIP_TASK,
++                module = "蚂蚁庄园",
++                rpc = riskContext.sourceMethod,
++                code = riskContext.sourceCode,
++                message = riskContext.sourceMessage,
++                item = "特殊食品($guardScene)",
++                note = "命中风控，跳过该任务并继续下一条"
++            )
++        }
+         Log.farm(
+             "庄园特殊食品风控：module=蚂蚁庄园 action=$guardScene rpc=${riskContext.sourceMethod} " +
+                 "originalCode=${riskContext.sourceCode.ifBlank { "<blank>" }} " +
+-                "originalMsg=${riskContext.sourceMessage.ifBlank { "<blank>" }} decision=STOP_CURRENT_ROUND"
++                "originalMsg=${riskContext.sourceMessage.ifBlank { "<blank>" }} " +
++                "decision=${if (autoSkip) "SKIP_CURRENT" else "STOP_CURRENT_ROUND"}"
+         )
+     }
+ 
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt b/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt
-index e708a37d..75f1b5c9 100644
+index e708a37d..a3e44636 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt
-@@ -109,6 +109,11 @@ private fun isMemberMarketingRpcRisk(source: String, code: String, message: Stri
+@@ -109,8 +109,14 @@ private fun isMemberMarketingRpcRisk(source: String, code: String, message: Stri
      if (!RpcOfflineRisk.isOfflineRisk(code, message)) {
          return false
      }
+-    RpcOfflineRisk.enterOfflineIfNeeded(source, code, message)
+-    return true
 +    // 业务限流（1009「当前参与人数过多」等）不是账号风控：不停止会员任务，
-+    // 交给任务层把这一条记入今日不再执行列表，其余任务继续跑。
++    // 交给任务层跳过这一条，其余任务继续跑。
 +    if (RpcOfflineRisk.isBusinessLimit(code, message)) {
 +        return false
 +    }
-     RpcOfflineRisk.enterOfflineIfNeeded(source, code, message)
-     return true
++    // 开关打开时 enterOfflineIfNeeded 只记一条风控日志并返回 false（未进离线），
++    // 这里必须跟着它的返回值走，否则会员模块仍会把风控当停止条件、整块任务被中断。
++    return RpcOfflineRisk.enterOfflineIfNeeded(source, code, message)
  }
-@@ -5573,6 +5578,11 @@ class AntMember : ModelTask() {
+ 
+ private fun stopMemberCoreTasksForRpcRisk(source: String, response: JSONObject): Boolean {
+@@ -5573,6 +5579,11 @@ class AntMember : ModelTask() {
          val code = extractGoldTicketRpcCode(response)
          val message = extractGoldTicketRpcMessage(response)
          return when {
@@ -6698,21 +6806,22 @@ index e708a37d..75f1b5c9 100644
                  TaskRpcFailureType.RETRYABLE_RPC
  
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt b/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
-index b2d7e7b3..0577f7b4 100644
+index b2d7e7b3..5d4a2144 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
-@@ -7,8 +7,10 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
+@@ -7,8 +7,11 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
  import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
  import io.github.aoguai.sesameag.task.TaskExecutionReport
  import io.github.aoguai.sesameag.util.CoroutineUtils
 +import io.github.aoguai.sesameag.util.RiskReport
++import io.github.aoguai.sesameag.util.RiskSkipTally
  import io.github.aoguai.sesameag.util.RpcOfflineRisk
  import io.github.aoguai.sesameag.util.TaskBlacklist
 +import io.github.aoguai.sesameag.util.TaskScope
  import io.github.aoguai.sesameag.util.TimeUtil
  import kotlinx.coroutines.CancellationException
  import org.json.JSONObject
-@@ -55,6 +57,8 @@ enum class DeferredReason {
+@@ -55,6 +58,8 @@ enum class DeferredReason {
  }
  
  enum class TaskFlowDecision {
@@ -6721,7 +6830,7 @@ index b2d7e7b3..0577f7b4 100644
      BLACKLIST,
      STOP_TODAY_OR_CURRENT_CHAIN,
      MARK_HANDLED,
-@@ -407,13 +411,35 @@ class TaskFlowEngine(
+@@ -407,13 +412,68 @@ class TaskFlowEngine(
              val failureKey = if (confirmedUnchanged == false && failedAction.isNotBlank()) failedAction else key
              if (!failures.add(failureKey)) return
              val type = result.failureType ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
@@ -6736,6 +6845,11 @@ index b2d7e7b3..0577f7b4 100644
 +                // 业务限流不代表这条任务不可完成：只跳过本次运行里的这一条，
 +                // 不写任务黑名单、不落盘，下一轮仍会重新尝试。
 +                autoBlacklist.add(failedAction)
++                RiskSkipTally.record(
++                    module = adapter.moduleName,
++                    item = item.title.ifBlank { item.id },
++                    kind = "业务限流",
++                )
 +                RiskReport.report(
 +                    result = RiskReport.Result.SKIP_TASK,
 +                    module = adapter.moduleName,
@@ -6744,6 +6858,34 @@ index b2d7e7b3..0577f7b4 100644
 +                    message = riskText,
 +                    item = item.title.ifBlank { item.id },
 +                    note = "业务限流，跳过该任务并继续下一条",
++                )
++                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT)
++                adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
++                return
++            }
++            // 硬拦截与验证类风控同样只跳过这一条：部分模块会把风控响应归成 RETRYABLE_RPC，
++            // 那会让 decideFailure 落到 STOP_TODAY_OR_CURRENT_CHAIN，整轮任务被中断。
++            // I07 离线包装不算风控（isOfflineRisk 对它返回 false），真离线仍按原逻辑停止。
++            if (RpcOfflineRisk.isAutoSkipEnabled() && RpcOfflineRisk.isOfflineRisk(result.code, riskText)) {
++                RiskSkipTally.record(
++                    module = adapter.moduleName,
++                    item = item.title.ifBlank { item.id },
++                    kind = if (RpcOfflineRisk.classify(result.code, riskText) ==
++                        RpcOfflineRisk.RiskKind.HARD_BLOCK
++                    ) {
++                        "风控拦截"
++                    } else {
++                        "风控"
++                    },
++                )
++                RiskReport.report(
++                    result = RiskReport.Result.SKIP_TASK,
++                    module = adapter.moduleName,
++                    rpc = result.rpc.ifBlank { action.logName },
++                    code = result.code,
++                    message = riskText,
++                    item = item.title.ifBlank { item.id },
++                    note = "命中风控，跳过该任务并继续下一条",
 +                )
 +                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT)
 +                adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
@@ -6759,7 +6901,7 @@ index b2d7e7b3..0577f7b4 100644
                  else -> decideFailure(type)
              }
              if (decision == TaskFlowDecision.BLACKLIST && identity != null && TimeUtil.getDateStr() == day) {
-@@ -582,6 +608,8 @@ class TaskFlowEngine(
+@@ -582,6 +642,8 @@ class TaskFlowEngine(
              val waiting = linkedMapOf<String, Long>()
              val roundActions = mutableListOf<TaskFlowRoundAction>()
              for ((_, item, action) in buildActionCandidates(items, autoBlacklist)) {
@@ -6768,7 +6910,7 @@ index b2d7e7b3..0577f7b4 100644
                  if (ApplicationHookConstants.isOffline()) return finish(interrupted = true)
                  val key = actionSnapshotKey(item, action)
                  val businessKey = adapter.blacklistKey(item, action)
-@@ -684,6 +712,7 @@ class TaskFlowEngine(
+@@ -684,6 +746,7 @@ class TaskFlowEngine(
                      }
                  }
              }
@@ -7039,8 +7181,58 @@ index 00000000..9522ff63
 +        }
 +    }
 +}
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/RiskSkipTally.kt b/app/src/main/java/io/github/aoguai/sesameag/util/RiskSkipTally.kt
+new file mode 100644
+index 00000000..6ef31a6f
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/util/RiskSkipTally.kt
+@@ -0,0 +1,44 @@
++package io.github.aoguai.sesameag.util
++
++import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.atomic.AtomicInteger
++
++/**
++ * 本轮因风控被跳过的小任务统计。
++ *
++ * 只活在内存里、每轮开始清空：跳过的任务不落盘，下一轮仍会重新尝试，
++ * 这里的数字只用于在执行摘要里说明「遇到风控，但没有中断整个任务」。
++ */
++object RiskSkipTally {
++    private val entries = ConcurrentHashMap<String, Int>()
++    private val total = AtomicInteger(0)
++
++    /** 跳过一条具体任务；[kind] 是风控类型文案（业务限流 / 风控拦截 / 验证码等）。 */
++    fun record(module: String, item: String, kind: String) {
++        val key = buildString {
++            append(module.ifBlank { "<unknown>" })
++            append(" · ")
++            append(item.ifBlank { "<unknown>" })
++            if (kind.isNotBlank()) {
++                append("（")
++                append(kind)
++                append("）")
++            }
++        }
++        entries.merge(key, 1) { previous, one -> previous + one }
++        total.incrementAndGet()
++    }
++
++    fun reset() {
++        entries.clear()
++        total.set(0)
++    }
++
++    val count: Int
++        get() = total.get()
++
++    /** 供摘要输出的明细：`模块 · 任务（类型）×次数`，用分号连接。 */
++    fun detail(): String = entries.entries
++        .sortedByDescending { it.value }
++        .joinToString("；") { "${it.key}×${it.value}" }
++}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt b/app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt
-index 568e0b57..826864d2 100644
+index 568e0b57..33f2d28a 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt
 @@ -1,6 +1,7 @@
@@ -7051,7 +7243,7 @@ index 568e0b57..826864d2 100644
  import org.json.JSONObject
  
  object RpcOfflineRisk {
-@@ -24,6 +25,64 @@ object RpcOfflineRisk {
+@@ -24,13 +25,78 @@ object RpcOfflineRisk {
  
      private val riskKeywords = verificationKeywords + hardBlockKeywords + listOf("访问异常", "訪問異常")
  
@@ -7115,8 +7307,12 @@ index 568e0b57..826864d2 100644
 +
      /** 只用于本次真实响应；I07 的历史源错误不能归因到当前 RPC。 */
      fun isHardBlocked(jsonObject: JSONObject): Boolean {
++        // 开关打开时，任何风控都只跳过当前这一条任务：这个函数被 20 多处"是否停止"的
++        // 判断直接引用（并会触发 RpcDailyCircuit.markBlockedToday 把 RPC 标成今日停止），
++        // 是整轮被中断的主阀门，必须在这里统一失效。
++        if (isAutoSkipEnabled()) return false
          val code = extractCode(jsonObject).trim()
-@@ -31,6 +90,9 @@ object RpcOfflineRisk {
+         val message = extractMessage(jsonObject)
          if (recoverableVerificationKeywords.any { message.contains(it, ignoreCase = true) }) return false
          if (code in offlineModeCodes || code == "2000" || message.contains("离线模式") || message.contains("登录超时")) return false
          if (jsonObject.optBoolean("success", false) || jsonObject.optBoolean("isSuccess", false)) return false
@@ -7126,7 +7322,7 @@ index 568e0b57..826864d2 100644
          return code in directRiskCodes || hardBlockKeywords.any { message.contains(it) }
      }
  
-@@ -80,6 +142,41 @@ object RpcOfflineRisk {
+@@ -80,6 +146,41 @@ object RpcOfflineRisk {
                      response.optString("sspErrorCode") == XLIGHT_TRAFFIC_RESTRICTION_SSP_CODE
              }
  
@@ -7136,7 +7332,7 @@ index 568e0b57..826864d2 100644
 +     * 打开：命中任何风控都只跳过**当前这一条具体任务**并继续下一条，不进入全局离线。
 +     * 关闭：恢复上游行为——进入离线冷却并停掉整轮。
 +     */
-+    private fun isAutoSkipEnabled(): Boolean =
++    fun isAutoSkipEnabled(): Boolean =
 +        runCatching { BaseModel.businessLimitSkipEnabled.value }.getOrNull() ?: true
 +
 +    /**
@@ -7168,19 +7364,21 @@ index 568e0b57..826864d2 100644
      fun enterOfflineIfNeeded(
          source: String,
          code: String,
-@@ -88,11 +185,34 @@ object RpcOfflineRisk {
+@@ -88,11 +189,36 @@ object RpcOfflineRisk {
          if (!isOfflineRisk(code, message)) {
              return false
          }
 +        if (isAutoSkipEnabled()) {
 +            // 统一入口豁免：任何风控（业务限流 / 硬拦截 / 验证）都只跳过当前这一条，
 +            // 由任务层记一条风控中心日志后继续执行下一个具体任务。
++            // 次数统计放在任务层（TaskFlow），那里一跳过就是一条任务，不会重复计数。
++            val businessLimit = isBusinessLimit(code, message)
 +            RiskReport.report(
 +                result = RiskReport.Result.SKIP_TASK,
 +                rpc = source,
 +                code = code,
 +                message = message,
-+                note = if (isBusinessLimit(code, message)) {
++                note = if (businessLimit) {
 +                    "业务限流，跳过该任务继续下一条"
 +                } else {
 +                    "命中风控拦截，跳过该任务继续下一条"

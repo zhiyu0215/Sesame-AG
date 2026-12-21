@@ -148,7 +148,13 @@ object RequestManager {
             return RpcRequestOutcome.Failure("返回数据为空")
         } else {
             val response = runCatching { JSONObject(result) }.getOrNull()
-            if (response != null && (RpcDailyCircuit.isStopResponse(response) || RpcOfflineRisk.isHardBlocked(response))) {
+            // 自动跳过开关打开时 isHardBlocked/isStopResponse 都会返回 false（不让风控打断整轮），
+            // 但仍不能把风控响应当成 Success 交给调用方——那会让任务误判已完成。
+            // 这里用 Stopped 原样回传响应体，由任务层按 code/文案识别后跳过这一条。
+            val autoSkipRisk = response != null && RpcOfflineRisk.isOfflineRisk(response)
+            if (response != null &&
+                (RpcDailyCircuit.isStopResponse(response) || RpcOfflineRisk.isHardBlocked(response) || autoSkipRisk)
+            ) {
                 if (RpcDailyCircuit.isStopResponse(response)) rpcBlockedCount.incrementAndGet()
                 return RpcRequestOutcome.Stopped(result)
             }

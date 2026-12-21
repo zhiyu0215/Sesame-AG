@@ -85,6 +85,10 @@ object RpcOfflineRisk {
 
     /** 只用于本次真实响应；I07 的历史源错误不能归因到当前 RPC。 */
     fun isHardBlocked(jsonObject: JSONObject): Boolean {
+        // 开关打开时，任何风控都只跳过当前这一条任务：这个函数被 20 多处"是否停止"的
+        // 判断直接引用（并会触发 RpcDailyCircuit.markBlockedToday 把 RPC 标成今日停止），
+        // 是整轮被中断的主阀门，必须在这里统一失效。
+        if (isAutoSkipEnabled()) return false
         val code = extractCode(jsonObject).trim()
         val message = extractMessage(jsonObject)
         if (recoverableVerificationKeywords.any { message.contains(it, ignoreCase = true) }) return false
@@ -148,7 +152,7 @@ object RpcOfflineRisk {
      * 打开：命中任何风控都只跳过**当前这一条具体任务**并继续下一条，不进入全局离线。
      * 关闭：恢复上游行为——进入离线冷却并停掉整轮。
      */
-    private fun isAutoSkipEnabled(): Boolean =
+    fun isAutoSkipEnabled(): Boolean =
         runCatching { BaseModel.businessLimitSkipEnabled.value }.getOrNull() ?: true
 
     /**
@@ -188,12 +192,14 @@ object RpcOfflineRisk {
         if (isAutoSkipEnabled()) {
             // 统一入口豁免：任何风控（业务限流 / 硬拦截 / 验证）都只跳过当前这一条，
             // 由任务层记一条风控中心日志后继续执行下一个具体任务。
+            // 次数统计放在任务层（TaskFlow），那里一跳过就是一条任务，不会重复计数。
+            val businessLimit = isBusinessLimit(code, message)
             RiskReport.report(
                 result = RiskReport.Result.SKIP_TASK,
                 rpc = source,
                 code = code,
                 message = message,
-                note = if (isBusinessLimit(code, message)) {
+                note = if (businessLimit) {
                     "业务限流，跳过该任务继续下一条"
                 } else {
                     "命中风控拦截，跳过该任务继续下一条"

@@ -79,6 +79,7 @@ import io.github.aoguai.sesameag.util.JsonUtil
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.RandomUtil
 import io.github.aoguai.sesameag.util.ResChecker
+import io.github.aoguai.sesameag.util.RiskReport
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
 import io.github.aoguai.sesameag.util.TaskBlacklist
 import io.github.aoguai.sesameag.util.TimeCounter
@@ -7038,10 +7039,27 @@ modelFields.addField(
         authLikeSnapshot: ApplicationHookConstants.AuthLikeOfflineSnapshot?
     ) {
         val riskContext = resolveSpecialFoodRiskContext(jo, authLikeSnapshot)
+        // 开关打开时不再声称"停止本轮"：这条风控只让当前这一次美食操作失败，后续任务照跑。
+        // 次数由任务层统一统计，这里只补一条风控中心日志，避免同一事件重复计数。
+        val autoSkip = RpcOfflineRisk.isAutoSkipEnabled()
+        if (autoSkip) {
+            val businessLimit = RpcOfflineRisk.classify(riskContext.sourceCode, riskContext.sourceMessage) ==
+                RpcOfflineRisk.RiskKind.BUSINESS_LIMIT
+            RiskReport.report(
+                result = RiskReport.Result.SKIP_TASK,
+                module = "蚂蚁庄园",
+                rpc = riskContext.sourceMethod,
+                code = riskContext.sourceCode,
+                message = riskContext.sourceMessage,
+                item = "特殊食品($guardScene)",
+                note = "命中风控，跳过该任务并继续下一条"
+            )
+        }
         Log.farm(
             "庄园特殊食品风控：module=蚂蚁庄园 action=$guardScene rpc=${riskContext.sourceMethod} " +
                 "originalCode=${riskContext.sourceCode.ifBlank { "<blank>" }} " +
-                "originalMsg=${riskContext.sourceMessage.ifBlank { "<blank>" }} decision=STOP_CURRENT_ROUND"
+                "originalMsg=${riskContext.sourceMessage.ifBlank { "<blank>" }} " +
+                "decision=${if (autoSkip) "SKIP_CURRENT" else "STOP_CURRENT_ROUND"}"
         )
     }
 

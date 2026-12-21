@@ -28,6 +28,7 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
 import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.Notify.updateRunningTaskOrder
+import io.github.aoguai.sesameag.util.RiskSkipTally
 import io.github.aoguai.sesameag.util.SessionWakeLock
 import io.github.aoguai.sesameag.util.TimeUtil
 import kotlinx.coroutines.CancellationException
@@ -91,6 +92,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         var finishedNormally = false
         // 每轮开始续一次存活锁：进程只要不被冻结，后台调度和执行期定时器才跑得起来。
         SessionWakeLock.refresh()
+        // 风控跳过只在本轮内统计，摘要输出后即失效，不落盘。
+        RiskSkipTally.reset()
         val activeSession = AccountSessionCoordinator.currentSession()
         runSessionOwnerUserId = activeSession?.userId
         runSessionEpoch = activeSession?.sessionEpoch ?: 0L
@@ -703,6 +706,11 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         }
         if (deferredNotes.isNotEmpty()) {
             Log.summary(TAG, "续接详情: " + deferredNotes.entries.joinToString("；") { "${it.key}(${it.value})" })
+        }
+        // 风控命中不再停整轮，但它确实挡掉了一些任务，摘要里必须写清楚挡了哪些、之后有没有继续跑。
+        if (RiskSkipTally.count > 0) {
+            Log.summary(TAG, "风控: 命中 ${RiskSkipTally.count} 次，均只跳过对应任务、未中断运行")
+            Log.summary(TAG, "风控跳过详情: ${RiskSkipTally.detail()}")
         }
         if (count > 0) {
             val elapsed = executionTimeMs.get()

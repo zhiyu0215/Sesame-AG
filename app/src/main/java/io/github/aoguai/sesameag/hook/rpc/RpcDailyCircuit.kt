@@ -6,6 +6,7 @@ import io.github.aoguai.sesameag.storage.StoreAccess
 import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
 import io.github.aoguai.sesameag.hook.AccountSessionIdentity
 import io.github.aoguai.sesameag.util.Log
+import io.github.aoguai.sesameag.util.RpcOfflineRisk
 import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.util.maps.UserMap
 import org.json.JSONObject
@@ -16,8 +17,11 @@ object RpcDailyCircuit {
     const val STOP_REASON = "rpc_daily_risk_stop"
 
     fun isStopResponse(response: JSONObject): Boolean =
-        response.optString("offlineReason") == STOP_REASON ||
-            response.optJSONObject("_taskFlowStopObject")?.let(::isStopResponse) == true
+        // 自动跳过开关打开时，连历史上已经打上的「今日停止」标识也一并失效：
+        // 要求是任何风控都不打断整个大任务，只跳过被挡住的那一条。
+        !RpcOfflineRisk.isAutoSkipEnabled() &&
+            (response.optString("offlineReason") == STOP_REASON ||
+                response.optJSONObject("_taskFlowStopObject")?.let(::isStopResponse) == true)
 
     internal fun captureIdentity(): AccountSessionIdentity = TaskExecutionReport.current()?.identity ?: AccountSessionIdentity(
         UserMap.currentUid?.trim().orEmpty(),
@@ -46,6 +50,8 @@ object RpcDailyCircuit {
     }
 
     internal fun markBlockedToday(identity: AccountSessionIdentity, method: String?) = StoreAccess.transaction {
+        // 开关打开时不再产生新的「今日停止」标识，否则后续任务直接拿不到结果、整轮被打断。
+        if (RpcOfflineRisk.isAutoSkipEnabled()) return@transaction
         if (!isCurrent(identity) || method.isNullOrBlank()) return@transaction
         val userId = identity.userId
         runCatching {

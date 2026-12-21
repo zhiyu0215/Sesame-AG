@@ -110,12 +110,13 @@ private fun isMemberMarketingRpcRisk(source: String, code: String, message: Stri
         return false
     }
     // 业务限流（1009「当前参与人数过多」等）不是账号风控：不停止会员任务，
-    // 交给任务层把这一条记入今日不再执行列表，其余任务继续跑。
+    // 交给任务层跳过这一条，其余任务继续跑。
     if (RpcOfflineRisk.isBusinessLimit(code, message)) {
         return false
     }
-    RpcOfflineRisk.enterOfflineIfNeeded(source, code, message)
-    return true
+    // 开关打开时 enterOfflineIfNeeded 只记一条风控日志并返回 false（未进离线），
+    // 这里必须跟着它的返回值走，否则会员模块仍会把风控当停止条件、整块任务被中断。
+    return RpcOfflineRisk.enterOfflineIfNeeded(source, code, message)
 }
 
 private fun stopMemberCoreTasksForRpcRisk(source: String, response: JSONObject): Boolean {

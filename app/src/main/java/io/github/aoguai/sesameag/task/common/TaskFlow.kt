@@ -8,6 +8,7 @@ import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
 import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.util.CoroutineUtils
 import io.github.aoguai.sesameag.util.RiskReport
+import io.github.aoguai.sesameag.util.RiskSkipTally
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
 import io.github.aoguai.sesameag.util.TaskBlacklist
 import io.github.aoguai.sesameag.util.TaskScope
@@ -422,6 +423,11 @@ class TaskFlowEngine(
                 // 业务限流不代表这条任务不可完成：只跳过本次运行里的这一条，
                 // 不写任务黑名单、不落盘，下一轮仍会重新尝试。
                 autoBlacklist.add(failedAction)
+                RiskSkipTally.record(
+                    module = adapter.moduleName,
+                    item = item.title.ifBlank { item.id },
+                    kind = "业务限流",
+                )
                 RiskReport.report(
                     result = RiskReport.Result.SKIP_TASK,
                     module = adapter.moduleName,
@@ -430,6 +436,34 @@ class TaskFlowEngine(
                     message = riskText,
                     item = item.title.ifBlank { item.id },
                     note = "业务限流，跳过该任务并继续下一条",
+                )
+                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT)
+                adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
+                return
+            }
+            // 硬拦截与验证类风控同样只跳过这一条：部分模块会把风控响应归成 RETRYABLE_RPC，
+            // 那会让 decideFailure 落到 STOP_TODAY_OR_CURRENT_CHAIN，整轮任务被中断。
+            // I07 离线包装不算风控（isOfflineRisk 对它返回 false），真离线仍按原逻辑停止。
+            if (RpcOfflineRisk.isAutoSkipEnabled() && RpcOfflineRisk.isOfflineRisk(result.code, riskText)) {
+                RiskSkipTally.record(
+                    module = adapter.moduleName,
+                    item = item.title.ifBlank { item.id },
+                    kind = if (RpcOfflineRisk.classify(result.code, riskText) ==
+                        RpcOfflineRisk.RiskKind.HARD_BLOCK
+                    ) {
+                        "风控拦截"
+                    } else {
+                        "风控"
+                    },
+                )
+                RiskReport.report(
+                    result = RiskReport.Result.SKIP_TASK,
+                    module = adapter.moduleName,
+                    rpc = result.rpc.ifBlank { action.logName },
+                    code = result.code,
+                    message = riskText,
+                    item = item.title.ifBlank { item.id },
+                    note = "命中风控，跳过该任务并继续下一条",
                 )
                 logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT)
                 adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
