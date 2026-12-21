@@ -382,12 +382,10 @@ class BaseModel : Model() {
         /**
          * 是否检查模块自身的电池优化豁免
          */
-         val batteryPerm: BooleanModelField =
-             BooleanModelField("batteryPerm", "检查电池优化豁免", true).withDesc(
-                 "初始化时检查模块与目标应用的电池优化豁免（「始终在后台运行」/无限制）；" +
-                     "缺少豁免时后台会被系统冻结，任务暂停到回前台才继续。" +
-                     "授权请通过模块首页的权限卡打开对应设置。",
-             )
+        val batteryPerm: BooleanModelField =
+            BooleanModelField("batteryPerm", "检查模块电池优化豁免", false).withDesc(
+                "初始化时检查模块的电池优化豁免，缺失时记录日志；授权请通过模块首页的权限卡手动申请。",
+            )
 
         /**
          * 是否记录record日志
