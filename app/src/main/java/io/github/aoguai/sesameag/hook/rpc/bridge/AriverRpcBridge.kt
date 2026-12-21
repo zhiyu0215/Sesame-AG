@@ -169,7 +169,7 @@ class AriverRpcBridge : RpcBridge {
     private fun isAuthLikeError(
         errorCode: String,
         errorMessage: String,
-    ): Boolean = RpcOfflineRisk.isOfflineRisk(errorCode, errorMessage)
+    ): Boolean = RpcOfflineRisk.isHardOfflineRisk(errorCode, errorMessage)
 
     private fun isRetryableRpcError(
         errorCode: String,

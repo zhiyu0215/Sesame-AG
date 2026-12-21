@@ -60,6 +60,14 @@ object RpcOfflineRisk {
         if (offlineModeCodes.contains(normalizedCode) || normalizedMessage.contains("离线模式")) {
             return RiskKind.NONE
         }
+        // 硬拦截/验证类文案优先：真实风控响应里偶尔会附带"请稍后再试"这类话术，
+        // 若先判业务限流就会被当成可跳过，等于把真风控放过。
+        if (hardBlockKeywords.any { normalizedMessage.contains(it, ignoreCase = true) }) {
+            return RiskKind.HARD_BLOCK
+        }
+        if (recoverableVerificationKeywords.any { normalizedMessage.contains(it, ignoreCase = true) }) {
+            return RiskKind.HARD_BLOCK
+        }
         if (businessLimitKeywords.any { normalizedMessage.contains(it, ignoreCase = true) }) {
             return RiskKind.BUSINESS_LIMIT
         }
@@ -81,6 +89,9 @@ object RpcOfflineRisk {
         if (recoverableVerificationKeywords.any { message.contains(it, ignoreCase = true) }) return false
         if (code in offlineModeCodes || code == "2000" || message.contains("离线模式") || message.contains("登录超时")) return false
         if (jsonObject.optBoolean("success", false) || jsonObject.optBoolean("isSuccess", false)) return false
+        // 业务限流（1009「当前参与人数过多」等）不是硬阻塞：既不能进离线，也不能把这个 RPC
+        // 标记成"今日停止"，否则后续任务全部拿不到结果。开关关闭时保持原有行为。
+        if (isBusinessLimit(code, message)) return false
         return code in directRiskCodes || hardBlockKeywords.any { message.contains(it) }
     }
 
@@ -144,11 +155,19 @@ object RpcOfflineRisk {
      * 真正的硬风控：需要停下当前轮或进入离线。
      *
      * 业务限流（1009「当前参与人数过多」等）**不算**，否则调用方会把它当停止条件，
-     * 又退回全局暂停。走 HTTP 的游戏类上报没有 enterOfflineIfNeeded 这一层，必须用它。
+     * 又退回全局暂停。走 HTTP 的游戏类上报、RPC 桥的 auth-like 判定都必须用它。
      */
+    fun isHardOfflineRisk(
+        code: String,
+        message: String,
+    ): Boolean = isOfflineRisk(code, message) && !isBusinessLimit(code, message)
+
     fun isHardOfflineRisk(jsonObject: JSONObject): Boolean {
         if (!isOfflineRisk(jsonObject)) return false
-        return !isBusinessLimit(extractCode(jsonObject), extractMessage(jsonObject))
+        // 任一处是业务限流即视为"可跳过"，不算硬风控；其余保持原有覆盖范围。
+        if (isBusinessLimit(extractCode(jsonObject), extractMessage(jsonObject))) return false
+        val stopObject = jsonObject.optJSONObject("_taskFlowStopObject") ?: return true
+        return !isBusinessLimit(extractCode(stopObject), extractMessage(stopObject))
     }
 
     fun enterOfflineIfNeeded(

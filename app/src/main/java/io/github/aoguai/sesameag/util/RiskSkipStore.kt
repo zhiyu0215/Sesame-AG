@@ -344,13 +344,13 @@ object RiskSkipStore {
     private fun readTitles(stored: Map<*, *>?): Map<String, Map<String, String>> {
         val raw = stored?.get(TITLES_KEY) as? Map<*, *> ?: return emptyMap()
         val out = LinkedHashMap<String, Map<String, String>>()
-        raw.forEach { (key, value) ->
-            val module = key as? String ?: return@forEach
-            val map = value as? Map<*, *> ?: return@forEach
+        raw.forEach outer@{ (key, value) ->
+            val module = key as? String ?: return@outer
+            val map = value as? Map<*, *> ?: return@outer
             val titles = LinkedHashMap<String, String>()
-            map.forEach { (k, v) ->
-                val taskKey = k as? String ?: return@forEach
-                val title = v as? String ?: return@forEach
+            map.forEach inner@{ (k, v) ->
+                val taskKey = k as? String ?: return@inner
+                val title = v as? String ?: return@inner
                 titles[taskKey] = title
             }
             if (titles.isNotEmpty()) out[module] = titles

@@ -5578,6 +5578,11 @@ class AntMember : ModelTask() {
         val code = extractGoldTicketRpcCode(response)
         val message = extractGoldTicketRpcMessage(response)
         return when {
+            // 业务限流优先判定：1009「当前参与人数过多」应先跳过该条并计入今日列表，
+            // 不能落到下面的 isOfflineRisk 分支被当成可重试风控而停掉整条金票链路。
+            RpcOfflineRisk.isBusinessLimit(code, message) ->
+                TaskRpcFailureType.BUSINESS_LIMIT
+
             RpcOfflineRisk.isOfflineRisk(code, message) ->
                 TaskRpcFailureType.RETRYABLE_RPC
 
