@@ -439,6 +439,25 @@ class TaskFlowEngine(
                     autoBlacklist.add(failedAction)
                     TaskBlacklist.addToBlacklist(adapter.moduleName, failedAction, item.title)
                 }
+                // 「不支持rpc调用」是接口层面做不了：重试只会反复打同一个接口、白撞风控，
+                // 因此额外记入长期黑名单（不按天清空，设置页可取消勾选恢复）。
+                // 通用链路这里只拿得到 code 与文案，所以按"code + 文案"判定，
+                // 不能依赖 failureType：上游已把 400000040 归一成 NON_RETRYABLE_INVALID。
+                val unsupportedText = result.message + " " + result.detail
+                if (result.code == "400000040" ||
+                    unsupportedText.contains("不支持rpc调用") ||
+                    unsupportedText.contains("不支持RPC完成")
+                ) {
+                    TaskBlacklist.addUnsupported(
+                        moduleName = adapter.moduleName,
+                        taskId = failedAction.ifBlank { item.id },
+                        taskTitle = item.title,
+                        reason = "不支持rpc调用",
+                        detail = result.message.ifBlank { result.detail },
+                        rpc = result.rpc,
+                        code = result.code,
+                    )
+                }
             }
             logFailure(item, action, result, type, decision)
             adapter.afterFailure(item, action, result.copy(failureType = type), decision)

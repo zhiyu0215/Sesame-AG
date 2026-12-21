@@ -4,6 +4,7 @@ import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
 import io.github.aoguai.sesameag.hook.AccountSessionIdentity
 import io.github.aoguai.sesameag.model.BaseModel
 import io.github.aoguai.sesameag.model.CustomSettings
+import io.github.aoguai.sesameag.util.maps.UserMap
 import java.util.LinkedHashMap
 import java.util.LinkedHashSet
 
@@ -257,7 +258,7 @@ object UnsupportedTaskStore {
 
     /** 首次访问或账号切换时加载一次；进程内后续全部走内存快照。 */
     private fun ensureLoaded() {
-        val userId = runCatching { AccountSessionCoordinator.currentSession()?.userId }.getOrNull()
+        val userId = resolveUserId()
         synchronized(lock) {
             if (loaded && loadedUserId == userId) return
             modules.clear()
@@ -281,21 +282,38 @@ object UnsupportedTaskStore {
         }
     }
 
+    /**
+     * 当前账号：优先活会话（任务实际运行的宿主进程），
+     * 其次持久化会话，最后是界面里选中的账号。
+     *
+     * 不能只看活会话：设置页运行在模块自己的进程里，那里没有活会话，
+     * 只看活会话会把"已经在运行期记下的名单"读成空表，表现就是日志有、列表没有。
+     */
+    private fun resolveUserId(): String? = runCatching {
+        AccountSessionCoordinator.currentSession()?.userId
+            ?: AccountSessionCoordinator.currentOrPersistedSessionIdentity()?.userId
+            ?: UserMap.currentUid
+    }.getOrNull()
+
     private fun readStored(userId: String?): Map<*, *>? {
         if (userId.isNullOrBlank()) return null
         return runCatching {
-            val session = AccountSessionCoordinator.currentSession() ?: return null
-            AccountSessionCoordinator.withCurrentSession(
-                AccountSessionIdentity(session.userId, session.sessionEpoch),
-            ) {
-                UserDataStoreManager.getInstance(session.userId)?.get(STORE_KEY, Map::class.java) as? Map<*, *>
+            val live = AccountSessionCoordinator.currentSession()
+            if (live != null) {
+                AccountSessionCoordinator.withCurrentSession(
+                    AccountSessionIdentity(live.userId, live.sessionEpoch),
+                ) {
+                    UserDataStoreManager.getInstance(live.userId)?.get(STORE_KEY, Map::class.java) as? Map<*, *>
+                }
+            } else {
+                UserDataStoreManager.getInstance(userId)?.get(STORE_KEY, Map::class.java) as? Map<*, *>
             }
         }.getOrNull()
     }
 
     /** 把内存快照写回存储；失败只记日志，内存快照继续生效（本次运行内不会反复撞同一接口）。 */
     private fun persist() {
-        val userId = runCatching { AccountSessionCoordinator.currentSession()?.userId }.getOrNull()
+        val userId = resolveUserId()
         if (userId.isNullOrBlank()) return
         val payload = synchronized(lock) {
             linkedMapOf<String, Any>(
@@ -305,19 +323,31 @@ object UnsupportedTaskStore {
             )
         }
         runCatching {
-            val session = AccountSessionCoordinator.currentSession() ?: return
-            AccountSessionCoordinator.withCurrentSession(
-                AccountSessionIdentity(session.userId, session.sessionEpoch),
-            ) {
-                val store = UserDataStoreManager.getInstance(session.userId) ?: return@withCurrentSession
-                if (payload[MODULES_KEY].let { (it as? Map<*, *>)?.isEmpty() == true }) {
-                    store.remove(STORE_KEY)
-                } else {
-                    store.put(STORE_KEY, payload)
+            val live = AccountSessionCoordinator.currentSession()
+            if (live != null) {
+                AccountSessionCoordinator.withCurrentSession(
+                    AccountSessionIdentity(live.userId, live.sessionEpoch),
+                ) {
+                    writePayload(live.userId, payload)
                 }
+            } else {
+                // 设置页进程里取消勾选/清空也要能写回，否则一重启改动就丢了。
+                writePayload(userId, payload)
             }
         }.onFailure { e ->
             Log.printStackTrace(TAG, "保存长期黑名单失败，本次运行仍按内存记录跳过", e)
+        }
+    }
+
+    private fun writePayload(
+        userId: String,
+        payload: Map<String, Any>,
+    ) {
+        val store = UserDataStoreManager.getInstance(userId) ?: return
+        if ((payload[MODULES_KEY] as? Map<*, *>)?.isEmpty() == true) {
+            store.remove(STORE_KEY)
+        } else {
+            store.put(STORE_KEY, payload)
         }
     }
 

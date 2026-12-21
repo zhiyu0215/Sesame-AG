@@ -49,6 +49,10 @@ object RequestManager {
     // 连续失败计数器
     private val errorCount = AtomicInteger(0)
 
+    /** 环境类失败（断网、桥未就绪、宿主后台被冻结导致的空响应）单独计数，不参与风控熔断。 */
+    private val environmentErrorCount = AtomicInteger(0)
+    private val environmentErrorLogLimiter = RpcLogLimiter(RPC_BRIDGE_NULL_LOG_INTERVAL_MS)
+
     private val rpcBridgeNullLogLimiter = RpcLogLimiter(RPC_BRIDGE_NULL_LOG_INTERVAL_MS)
     private val rpcBlockedLogLimiter = RpcLogLimiter(RPC_BLOCKED_LOG_INTERVAL_MS)
     private val offlineRecoveryCooldownLogLimiter = RpcLogLimiter(OFFLINE_RECOVERY_COOLDOWN_LOG_INTERVAL_MS)
@@ -157,6 +161,7 @@ object RequestManager {
                 errorCount.set(0)
                 Log.record(TAG, "RPC 恢复正常，错误计数重置")
             }
+            environmentErrorCount.set(0)
             return RpcRequestOutcome.Success(result)
         }
     }
@@ -165,6 +170,21 @@ object RequestManager {
      * 处理失败逻辑：计数、报警、熔断
      */
     private fun handleFailure(method: String, reason: String) {
+        // 环境类失败不是账号风控：断网、RpcBridge 未就绪、宿主被冻结/后台化时拿到的空响应，
+        // 都是"这次没拿到数据"，不是"账号被限制"。历史实现把它们计入熔断，
+        // 于是切到后台几分钟就凑够阈值 -> 全局离线暂停，且只能等回前台才恢复。
+        // 这里改为单独计数、只记日志，不设置离线、不停止任务，由任务层自身重试节奏继续推进。
+        if (isEnvironmentFailure(reason)) {
+            val envCount = environmentErrorCount.incrementAndGet()
+            if (environmentErrorLogLimiter.shouldLog()) {
+                Log.record(
+                    TAG,
+                    "环境类 RPC 失败（不计入风控熔断，不暂停任务）第${envCount}次 | Method: $method | Reason: $reason " +
+                        "| 网络可用=${NetworkUtils.isNetworkAvailable()}",
+                )
+            }
+            return
+        }
         val currentCount = errorCount.incrementAndGet()
         // 假设 BaseModel 有个方法获取这个配置，或者直接用常量
         val maxCount = BaseModel.setMaxErrorCount.value ?: 8
@@ -183,6 +203,23 @@ object RequestManager {
             // 立即尝试一次恢复（告警由 enterOffline 单点发送）
             handleOfflineRecovery()
         }
+    }
+
+    /**
+     * 是否属于"环境类"失败：这类失败永远不代表账号被风控。
+     *
+     * 判定只依赖有没有拿到**业务响应**：
+     * - 断网 / 桥未就绪 / 宿主后台被冻结 → 调用方传的就是这些固定文案；
+     * - 空响应同理：真正的风控响应一定带 code 与文案，会走 [RpcOfflineRisk] 那条判定，
+     *   绝不会以"什么都没有"的形式出现。
+     */
+    private fun isEnvironmentFailure(reason: String): Boolean {
+        if (!NetworkUtils.isNetworkAvailable()) return true
+        return reason == "网络或Bridge不可用" ||
+            reason == "返回数据为空" ||
+            reason.contains("timeout", ignoreCase = true) ||
+            reason.contains("SocketTimeout", ignoreCase = true) ||
+            reason.contains("Unable to resolve host", ignoreCase = true)
     }
 
     /**
