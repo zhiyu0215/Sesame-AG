@@ -21,7 +21,7 @@ import io.github.aoguai.sesameag.util.Notify.sendAlert
 import io.github.aoguai.sesameag.util.Notify.startTaskRunning
 import io.github.aoguai.sesameag.util.Notify.updateRunningNextExec
 import io.github.aoguai.sesameag.util.TimeUtil
-import io.github.aoguai.sesameag.util.ExecutionWakeGuard
+import io.github.aoguai.sesameag.util.WakeLockManager
 import io.github.aoguai.sesameag.util.WorkflowRootGuard
 import kotlinx.coroutines.*
 import java.util.concurrent.ConcurrentHashMap
@@ -357,7 +357,7 @@ abstract class ModelTask : Model() {
             checkNotNull(state.scope).launch(report.context, start = CoroutineStart.LAZY) {
                 state.predecessors.joinAll()
                 report.executionJob = currentCoroutineContext()[Job]
-                var lease: ExecutionWakeGuard.Guard? = null
+                var lease: WakeLockManager.WakeLockLease? = null
                 try {
                     workflowQueue.submit {
                         ensureActive()
@@ -381,11 +381,8 @@ abstract class ModelTask : Model() {
                             recordModuleCheckMessage("💤 模块休眠时间【${BaseModel.modelSleepTime.value}】停止执行${getName()}持久子任务！")
                             TaskExecutionOutcome.SKIPPED
                         } else {
-                            lease = ExecutionWakeGuard.start(
-                                context = context,
-                                source = source,
-                                scheduleId = scheduleId,
-                            )
+                            lease = WakeLockManager.acquire(context, PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS,
+                                source = source, scheduleId = scheduleId)
                             withContext(report.context) { block() }
                         }
                         ensureActive()

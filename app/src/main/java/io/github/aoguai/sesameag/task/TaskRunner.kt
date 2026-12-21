@@ -119,8 +119,6 @@ class CoroutineTaskRunner(allModels: List<Model>) {
             val status = CustomSettings.getOnceDailyStatus(enableLog = true)
 
             // 自定义 RPC（配置文件 + 定时执行）：每个调度周期执行一次（对每条最多执行 1 次）
-            // 环境类离线（网络/桥问题）在周期开始先尝自愈，避免"切后台就暂停、回前台才继续"。
-            ApplicationHookConstants.autoRecoverEnvironmentOffline()
             if (ApplicationHookConstants.isOffline()) {
                 Log.record(TAG, "⏸ 检测到离线模式，跳过自定义 RPC 与后续任务流程")
             } else {

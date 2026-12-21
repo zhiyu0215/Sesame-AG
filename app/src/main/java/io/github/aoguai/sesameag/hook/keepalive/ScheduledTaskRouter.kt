@@ -278,10 +278,6 @@ object ScheduledTaskRouter {
             return RouteResult.DEFERRED
         }
         if (targetProcess && ApplicationHookConstants.isOffline()) {
-            // 环境类离线（网络抖动/桥未就绪）不该只在回前台时才恢复，先尝一次后台自愈。
-            ApplicationHookConstants.autoRecoverEnvironmentOffline()
-        }
-        if (targetProcess && ApplicationHookConstants.isOffline()) {
             Log.record(TAG, "离线状态中，延后持久任务[${schedule.name}] source=$source")
             return RouteResult.DEFERRED
         }

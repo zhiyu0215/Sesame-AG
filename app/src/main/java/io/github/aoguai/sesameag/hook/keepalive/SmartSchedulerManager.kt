@@ -2,8 +2,8 @@ package io.github.aoguai.sesameag.hook.keepalive
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.PowerManager
 import io.github.aoguai.sesameag.model.BaseModel
-import io.github.aoguai.sesameag.util.ExecutionWakeGuard
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.TimeUtil
 import kotlinx.coroutines.CancellationException
@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object SmartSchedulerManager {
     private const val TAG = "SmartScheduler"
+    private const val WAKELOCK_TAG = "Sesame:SchedulerLock"
 
     // 独立的协程作用域，使用 SupervisorJob 确保单个任务崩溃不影响其他任务
     // 改为可重新创建
@@ -46,7 +47,7 @@ object SmartSchedulerManager {
     private val taskIdGenerator = AtomicInteger(0)
 
     @SuppressLint("StaticFieldLeak")
-    private var appContextRef: Context? = null
+    private var powerManager: PowerManager? = null
 
     // 初始化检查
     @Volatile
@@ -57,9 +58,9 @@ object SmartSchedulerManager {
         if (isInitialized && _scope?.isActive == true) return
         try {
             val appContext = context.applicationContext ?: context
-            appContextRef = appContext
+            powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
             isInitialized = true
-            Log.record(TAG, "✅ 调度器已初始化 (Coroutines + 执行期保活)")
+            Log.record(TAG, "✅ 调度器已初始化 (Coroutines + WakeLock)")
         } catch (e: Exception) {
             Log.error(TAG, "初始化失败: ${e.message}")
         }
@@ -89,43 +90,31 @@ object SmartSchedulerManager {
         val finalDelay = if (delayMillis < 0) 0L else delayMillis
 
         val job = scope.launch {
-            var executionGuard: ExecutionWakeGuard.Guard? = null
+            var executionWakeLock: PowerManager.WakeLock? = null
             Log.record(TAG, "⏳ 任务调度: [$taskName] | ID:$taskId | 延迟: ${TimeUtil.formatDuration(finalDelay)}")
             Log.record( ">".repeat(40))
 
             try {
                 // 公共定时器等待调用方指定的触发间隔，保留到点执行语义；不是额外业务限速。
+                // 保持唤醒开启时，等待期间也持锁，避免后台进程被冻结导致计时停滞。
+                if (BaseModel.stayAwake.value == true) {
+                    executionWakeLock = acquireWakeLock(finalDelay + 5000)
+                }
                 delay(finalDelay)
 
                 if (isActive) {
                     Log.record(TAG, "▶️ 开始执行: [$taskName] | ID:$taskId")
-                    val guardEnabled = BaseModel.backgroundExecutionGuard.value == true ||
-                        BaseModel.stayAwake.value == true
-                    // 执行期保活：调度触发后同样需要持锁续期，否则后台会被系统冻结。
-                    val guard =
-                        if (guardEnabled) {
-                            ExecutionWakeGuard.start(
-                                context = appContextRef,
-                                source = "smart_scheduler:$taskName",
-                                timeoutMs = PersistentScheduleDefaults.DEFAULT_EXECUTION_WAKELOCK_MS,
-                            )
-                        } else {
-                            null
-                        }
-                    executionGuard = guard
                     // 调度回调不触碰 UI，保持在后台调度执行，避免占用宿主主线程造成 ANR。
                     try {
                         block()
                     } catch (e: Exception) {
                         Log.error(TAG, "❌ 任务执行异常 [$taskName]: ${e.message}")
-                    } finally {
-                        executionGuard?.close()
                     }
                 }
             } catch (e: CancellationException) {
                 Log.record(TAG, "🚫 任务已取消: [$taskName] | ID:$taskId")
             } finally {
-                executionGuard?.close()
+                releaseWakeLock(executionWakeLock)
                 taskMap.remove(taskId)
                 if (namedTasks[taskName] == taskId) {
                     namedTasks.remove(taskName)
@@ -153,6 +142,33 @@ object SmartSchedulerManager {
         taskMap.values.forEach { it.cancel() }
         taskMap.clear()
         namedTasks.clear()
+    }
+
+    /**
+     * 申请唤醒锁
+     * PARTIAL_WAKE_LOCK: 保持 CPU 运行，屏幕可以关闭，键盘灯可以关闭。
+     */
+    private fun acquireWakeLock(timeout: Long): PowerManager.WakeLock? {
+        return try {
+            val wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG)
+            wakeLock?.setReferenceCounted(false)
+            // 设置超时时间，防止逻辑 bug 导致永久持锁耗电
+            wakeLock?.acquire(timeout)
+            wakeLock
+        } catch (e: Exception) {
+            Log.error(TAG, "申请 WakeLock 失败: ${e.message}")
+            null
+        }
+    }
+
+    private fun releaseWakeLock(wakeLock: PowerManager.WakeLock?) {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock.release()
+            }
+        } catch (e: Exception) {
+            // 忽略释放异常
+        }
     }
 
     fun cleanup() {

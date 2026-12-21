@@ -85,7 +85,7 @@ import io.github.aoguai.sesameag.util.PermissionUtil.checkBatteryPermissions
 import io.github.aoguai.sesameag.util.TimeTriggerEvaluator
 import io.github.aoguai.sesameag.util.TimeTriggerParser
 import io.github.aoguai.sesameag.util.TimeUtil
-import io.github.aoguai.sesameag.util.ExecutionWakeGuard
+import io.github.aoguai.sesameag.util.WakeLockManager
 import io.github.aoguai.sesameag.util.WorkflowRootGuard
 import io.github.aoguai.sesameag.util.friend.FriendRepository
 import io.github.aoguai.sesameag.util.maps.UserMap
@@ -1048,26 +1048,36 @@ class ApplicationHook {
                         }
 
                         val models = Model.modelArray.filterNotNull()
-                        // 执行期保活：默认由「后台执行保障」开启，与「保持唤醒」偏好解耦。
-                        // 不持锁时宿主进程在后台会被系统冻结，任务会静止到回到前台才继续。
-                        val guardEnabled = BaseModel.backgroundExecutionGuard.value == true ||
-                            BaseModel.stayAwake.value == true
-                        val executionGuard =
-                            if (guardEnabled) {
-                                ExecutionWakeGuard.start(
-                                    context = appContext,
-                                    source = "main_task",
-                                    scheduleId = activePersistentScheduleId,
-                                )
-                            } else {
-                                Log.record(TAG, "⚠️ 后台执行保障与保持唤醒均已关闭，后台执行可能被系统冻结")
-                                null
+                        // 定时 Receiver 只持短锁；用户开启 stayAwake 时才在主任务执行期间续期。
+                        val executionLease =
+                            appContext
+                                ?.takeIf { BaseModel.stayAwake.value == true }
+                                ?.let { context ->
+                                    WakeLockManager.acquire(
+                                        context = context,
+                                        timeoutMs = PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS,
+                                        source = "main_task",
+                                        scheduleId = activePersistentScheduleId,
+                                    )
+                                }
+                        val leaseRenewal = executionLease?.let { lease ->
+                            launch(Dispatchers.Default) {
+                                while (isActive) {
+                                    delay(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS / 2)
+                                    if (BaseModel.stayAwake.value != true) {
+                                        lease.close()
+                                        break
+                                    }
+                                    if (!lease.renew(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS)) break
+                                }
                             }
+                        }
                         try {
                             CoroutineTaskRunner(models).run(isFirst = true)
                             mainTaskRunCompletedAtMs = System.currentTimeMillis()
                         } finally {
-                            executionGuard?.close()
+                            leaseRenewal?.cancel()
+                            executionLease?.close()
                         }
                         activePersistentScheduleId?.let { scheduleId ->
                             PersistentScheduleRegistry.markFired(appContext, scheduleId)

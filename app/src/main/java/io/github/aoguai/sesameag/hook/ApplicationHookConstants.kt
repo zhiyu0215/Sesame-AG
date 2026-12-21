@@ -4,7 +4,6 @@ import io.github.aoguai.sesameag.model.BaseModel
 import io.github.aoguai.sesameag.task.ModelTask.Companion.stopAllTask
 import io.github.aoguai.sesameag.util.GlobalThreadPools
 import io.github.aoguai.sesameag.util.Log.record
-import io.github.aoguai.sesameag.util.NetworkUtils
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -17,9 +16,6 @@ import java.util.concurrent.atomic.AtomicInteger
 
 object ApplicationHookConstants {
     private const val TAG = "ApplicationHook"
-
-    /** 环境类离线：由网络/桥不可用累计触发，网络恢复即可自愈，不需要人工验证。 */
-    private val ENVIRONMENT_OFFLINE_REASONS = setOf("rpc_error_threshold", "network_error_threshold")
 
     object BroadcastActions {
         const val RESTART: String = "com.eg.android.AlipayGphone.sesame.restart"
@@ -300,33 +296,6 @@ object ApplicationHookConstants {
         } else {
             exitOffline()
         }
-    }
-
-    /**
-     * 环境类离线的后台自愈。
-     *
-     * `rpc_error_threshold` / `network_error_threshold` 这类离线是"网络没拿到数据"造成的，
-     * 与账号风控无关，没有理由要求用户必须切回前台才能恢复——那正是"切后台就暂停、
-     * 回前台才继续"的观感来源。这里在调度周期里自查：冷却结束 + 网络可用即自动恢复。
-     * 真实风控（auth_like 等需人工验证）不在范围内，仍按原流程等待。
-     */
-    @JvmStatic
-    fun autoRecoverEnvironmentOffline(): Boolean {
-        if (!offline) return false
-        val reason = offlineReason ?: return false
-        if (reason !in ENVIRONMENT_OFFLINE_REASONS) return false
-        val untilMs = offlineUntilMs
-        if (untilMs > 0L && nowProvider() < untilMs) return false
-        if (!NetworkUtils.isNetworkAvailable()) return false
-        record(TAG, "环境类离线自动恢复：reason=$reason（网络已可用，无需等待回到前台）")
-        runCatching {
-            io.github.aoguai.sesameag.util.RiskReport.report(
-                result = io.github.aoguai.sesameag.util.RiskReport.Result.RECOVERED,
-                note = "环境类离线（$reason）在网络恢复后自动解除，任务继续执行",
-            )
-        }
-        exitOffline()
-        return true
     }
 
     @JvmStatic
