@@ -38,10 +38,4 @@ object SessionWakeLock {
         val ctx = appCtx ?: return
         acquire(ctx)
     }
-
-    @Synchronized
-    fun release() {
-        lease?.close()
-        lease = null
-    }
 }

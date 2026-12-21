@@ -162,11 +162,6 @@ object Log {
 
 
     private fun write(channel: LogChannel, severity: Severity, msg: String, type: Int = 1) {
-        // 黑名单是独立通道：只写自己的文件，绝不镜像进「全部日志」或「风控中心」。
-        if (channel == LogChannel.BLACKLIST) {
-            logRaw(channel, severity, msg)
-            return
-        }
         if (channel.mirrorToRecord && type == 1) {
             val recordMsg = recordMessageForChannel(channel, msg)
             logRaw(LogChannel.RECORD, Severity.INFO, recordMsg)
@@ -209,24 +204,14 @@ object Log {
         write(LogChannel.RISK, Severity.INFO, msg.replace("\r", "\\r").replace("\n", "\\n"))
     }
 
-    @JvmStatic
-    fun risk(tag: String, msg: String) {
-        risk(formatTaggedMessage(tag, msg))
-    }
-
     /**
      * 黑名单中心：任务被加入/移出「无法自动完成」长期黑名单的逐条明细。
      *
-     * 每条都带原因、任务键、code/rpc 与处理结果，方便事后判断要不要手工放行。
+     * 独立通道（`blacklist.log`），`mirrorToRecord=false`，不会混进风控中心或全部日志。
      */
     @JvmStatic
     fun blacklist(msg: String) {
         write(LogChannel.BLACKLIST, Severity.INFO, msg.replace("\r", "\\r").replace("\n", "\\n"))
-    }
-
-    @JvmStatic
-    fun blacklist(tag: String, msg: String) {
-        blacklist(formatTaggedMessage(tag, msg))
     }
 
     @JvmStatic

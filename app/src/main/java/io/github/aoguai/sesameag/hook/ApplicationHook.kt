@@ -1049,14 +1049,7 @@ class ApplicationHook {
                         }
 
                         val models = Model.modelArray.filterNotNull()
-                        // 执行期无条件持 CPU 锁：Android 的 cached-app freezer 会跳过持有 wakelock 的进程，
-                        // 没有锁时进程会在切后台后立即被冻结，协程与 delay 全部停滞，
-                        // 表现为「切后台任务暂停、回前台才继续」。
-                        // 这里刻意不看 stayAwake：那是用户存储的偏好值，老设备上存的是 false，
-                        // 依赖它会让后台执行彻底失效。
-                        if (appContext == null) {
-                            Log.record(TAG, "⚠️ 宿主 Context 为空，执行期无法持 CPU 锁，后台执行可能被系统冻结")
-                        }
+                        // 执行期短锁兜底；常态保活由 SessionWakeLock 全程持有（刻意不看 stayAwake）。
                         val executionLease =
                             appContext?.let { context ->
                                 WakeLockManager.acquire(
@@ -1070,10 +1063,7 @@ class ApplicationHook {
                             launch(Dispatchers.Default) {
                                 while (isActive) {
                                     delay(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS / 2)
-                                    if (!lease.renew(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS)) {
-                                        Log.record(TAG, "⚠️ 执行期唤醒锁续期失败，后台执行可能被系统冻结")
-                                        break
-                                    }
+                                    if (!lease.renew(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS)) break
                                 }
                             }
                         }
@@ -1108,14 +1098,14 @@ class ApplicationHook {
             }
 
         // --- 辅助方法 ---
-         private fun ensureScheduler() {
-             if (appContext != null) {
-                 UnifiedScheduler.initialize(appContext!!)
-                 // 存活锁：宿主一初始化就持锁并定期续期，避免进程在后台被冻结后
-                 // 连定时器都停掉（那样执行期的锁永远拿不到）。
-                 SessionWakeLock.acquire(appContext!!)
-             }
-         }
+        private fun ensureScheduler() {
+            if (appContext != null) {
+                UnifiedScheduler.initialize(appContext!!)
+                // 存活锁：宿主一初始化就持锁并定期续期，避免进程在后台被冻结后
+                // 连定时器都停掉（那样执行期的锁永远拿不到）。
+                SessionWakeLock.acquire(appContext!!)
+            }
+        }
 
         fun deoptimizeClass(c: Class<*>) {
             for (m in c.getDeclaredMethods()) {

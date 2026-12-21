@@ -9,6 +9,8 @@ import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
 import io.github.aoguai.sesameag.hook.ApplicationHook
 import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.CustomRpcScheduler
+import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleRegistry
+import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleState
 import io.github.aoguai.sesameag.model.BaseModel
 import io.github.aoguai.sesameag.model.CustomSettings
 import io.github.aoguai.sesameag.model.Model
@@ -572,9 +574,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
     /** 续接说明：能查到已登记的续接计划就给出预计时间。 */
     private fun describeDeferred(taskId: String): String {
         val next = runCatching {
-            io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleRegistry.list()
+            PersistentScheduleRegistry.list()
                 .filter {
-                    it.state == io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleState.SCHEDULED &&
+                    it.state == PersistentScheduleState.SCHEDULED &&
                         it.name.contains(taskId, ignoreCase = true)
                 }
                 .minByOrNull { it.triggerAtMs }
