@@ -28,6 +28,8 @@ object RiskReport {
      *        但只有需要用户注意的事件才值得进总览，避免刷屏。
      */
     enum class Result(val displayName: String, val recordToOverview: Boolean) {
+        /** 命中但还没出结果：保证「所有风控都进日志」，再等后续一条终态记录。 */
+        DETECTED("已命中，自动处理中", false),
         AUTO_VERIFIED("自动验证通过", false),
         VERIFY_FAILED("自动验证失败", false),
         MANUAL_REQUIRED("需人工处理", true),

@@ -8,7 +8,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import io.github.aoguai.sesameag.util.Log
-import io.github.aoguai.sesameag.util.RiskReport
 import io.github.aoguai.sesameag.util.RandomUtil
 import java.util.Random
 import java.util.concurrent.atomic.AtomicBoolean
@@ -66,6 +65,7 @@ internal object CaptchaPageHandler {
             return true // 已经在处理，告知上层已接管，避免重复触发
         }
         Log.record("滑动验证🆘发现滑动验证文本:${slideText.text}")
+        CaptchaRisk.detected(CaptchaRisk.Type.PAGE_SLIDER, "发现滑动验证文本:${slideText.text}")
         // 等待界面稳定后再动手（GR 在主线程 sleep 500ms，这里改成延后执行，不阻塞宿主主线程）。
         MAIN.postDelayed({ performSlide(activity, slideText) }, 500L)
         return true
@@ -76,6 +76,7 @@ internal object CaptchaPageHandler {
             val sliderView = findSliderView(slideText)
             if (sliderView == null) {
                 Log.record("滑动验证🆘未能找到可操作的滑块视图，滑动无法执行。")
+                CaptchaRisk.manual(CaptchaRisk.Type.PAGE_SLIDER, "未能找到可操作的滑块视图")
                 busy.set(false)
                 return
             }
@@ -83,6 +84,7 @@ internal object CaptchaPageHandler {
             if (coordinates == null) {
                 Log.record("滑动验证🆘计算滑动坐标失败，滑动无法执行。")
                 Log.error(TAG, "滑动验证🆘计算滑动坐标失败，滑动无法执行。")
+                CaptchaRisk.manual(CaptchaRisk.Type.PAGE_SLIDER, "计算滑动坐标失败")
                 busy.set(false)
                 return
             }
@@ -103,6 +105,7 @@ internal object CaptchaPageHandler {
         } catch (e: Exception) {
             Log.record("滑动验证🆘处理滑动验证码时发生错误: $e")
             Log.error(TAG, "滑动验证🆘处理滑动验证码时发生错误: $e")
+            CaptchaRisk.manual(CaptchaRisk.Type.PAGE_SLIDER, "处理滑动验证时抛异常: ${e.javaClass.simpleName}")
             busy.set(false)
         }
     }
@@ -113,18 +116,10 @@ internal object CaptchaPageHandler {
             val stillThere = decor != null && findSlideText(decor) != null
             if (stillThere) {
                 Log.record("滑动验证🆘滑动后验证文本仍在，本次未通过")
-                RiskReport.report(
-                    result = RiskReport.Result.VERIFY_FAILED,
-                    rpc = "SliderCaptcha",
-                    note = "滑动后验证文本仍在",
-                )
+                CaptchaRisk.failed(CaptchaRisk.Type.PAGE_SLIDER, "滑动后验证文本仍在")
             } else {
                 Log.record("滑动验证✅验证文本已消失，处理完成")
-                RiskReport.report(
-                    result = RiskReport.Result.AUTO_VERIFIED,
-                    rpc = "SliderCaptcha",
-                    note = "滑动后验证文本已消失",
-                )
+                CaptchaRisk.verified(CaptchaRisk.Type.PAGE_SLIDER, "滑动后验证文本已消失")
             }
         } finally {
             busy.set(false)

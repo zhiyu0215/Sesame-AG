@@ -14,7 +14,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import io.github.aoguai.sesameag.util.Log
-import io.github.aoguai.sesameag.util.RiskReport
 import io.github.aoguai.sesameag.util.RandomUtil
 import java.lang.ref.WeakReference
 import java.util.Collections
@@ -262,12 +261,9 @@ internal object CaptchaPuzzleSolver {
         if (action == null || fallbackFired) return
         fallbackFired = true
         Log.i(TAG, "拼图方案未完成($reason)，执行兜底逻辑")
-        RiskReport.report(
-            result = RiskReport.Result.VERIFY_FAILED,
-            rpc = "PuzzleCaptcha",
-            message = reason,
-            note = "拼图方案未完成，已退回原有滑动兜底",
-        )
+        // 这里不再上报 VERIFY_FAILED：兜底滑动还没执行，此刻并不知道最终结果，
+        // 先记失败会和真实结果矛盾（实测出现过「日志显示失败但实际验证通过」）。
+        // 终态统一由兜底之后宿主自己的验证回执给出（CaptchaRisk.verified / failed）。
         try {
             action.invoke()
         } catch (t: Throwable) {
@@ -532,6 +528,9 @@ internal object CaptchaPuzzleSolver {
                 mapping.clamped, match.method, match.bestScore, match.elapsedMs, slider.describe(), "异步保存",
             ),
         )
+        if (!sawPuzzle) {
+            CaptchaRisk.detected(CaptchaRisk.Type.H5_PUZZLE, "已识别拼图，开始自动拖动")
+        }
         sawPuzzle = true
         CaptchaSwipe.start(web, startX, startY, mapping.endX, startY, duration, 4f) { sent, reason ->
             // 按下就被视图拒绝：手指相当于没碰到控件，这次不该占用尝试次数
@@ -554,11 +553,7 @@ internal object CaptchaPuzzleSolver {
                 handling = false
                 attempts.remove(web) // 验证成功：尝试次数归零
                 Log.record("拼图验证✅成功（拖动后验证窗口已关闭）")
-                RiskReport.report(
-                    result = RiskReport.Result.AUTO_VERIFIED,
-                    rpc = "PuzzleCaptcha",
-                    note = "拖动后验证窗口已关闭",
-                )
+                CaptchaRisk.verified(CaptchaRisk.Type.H5_PUZZLE, "拖动后验证窗口已关闭")
                 commitHistory(pending) // 记录成功位移，并保存补齐缺口的完整图
                 cleanupNoSlider() // 验证结束：只留包含验证码的截图
             }, onTimeout = {

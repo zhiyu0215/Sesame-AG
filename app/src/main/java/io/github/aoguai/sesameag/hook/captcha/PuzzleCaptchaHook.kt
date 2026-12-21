@@ -228,6 +228,11 @@ internal object PuzzleCaptchaHook {
                 "view=${view?.javaClass?.name ?: "null"} tips=$tips 模式=$mode",
         )
         if (map == null && view == null) return
+        // 命中：先落一条「已命中」，保证风控中心不会因为后面某条自动方案没走通而漏记。
+        CaptchaRisk.detected(
+            CaptchaRisk.Type.DIALOG_SLIDER,
+            "弹窗 ${dialog.javaClass.simpleName} tips=$tips view=${view?.javaClass?.simpleName ?: "null"}",
+        )
         if (view != null && viewDumped.compareAndSet(false, true)) dumpStructure(view.javaClass)
 
         if (handleDialogShownLegacy(dialog, tips, view)) return
@@ -657,11 +662,11 @@ internal object PuzzleCaptchaHook {
                                     chain.args.getOrNull(1),
                                 ) { success ->
                                     notifyPageResult(success)
-                                    showResultToast(success)
+                                    showResultToast(success, CaptchaRisk.Type.H5_PAGE)
                                 }
                                 if (!ok) {
                                     notifyPageResult(false)
-                                    showResultToast(false)
+                                    showResultToast(false, CaptchaRisk.Type.H5_PAGE)
                                 }
                             }
                         }
@@ -765,6 +770,7 @@ internal object PuzzleCaptchaHook {
         lastPageManualAt = now
         Log.record("拼图验证❌失败（页面拼图与本地滑动都未通过），请手动完成验证")
         Log.error("拼图验证❌失败（页面拼图与本地滑动都未通过），请手动完成验证")
+        CaptchaRisk.manual(CaptchaRisk.Type.H5_PAGE, "页面拼图与本地滑动都未通过")
         Toast.show("自动验证未通过，请手动完成", true)
     }
 
@@ -773,6 +779,7 @@ internal object PuzzleCaptchaHook {
         if (manualNeededReported.put(target, true) != null) return
         Log.i(TAG, "自动验证不支持当前弹窗结构，保留弹窗等待手动验证: $tips")
         Log.record("拼图验证⚠️ 无自动验证能力，需手动完成")
+        CaptchaRisk.manual(CaptchaRisk.Type.DIALOG_SLIDER, tips ?: "不支持的弹窗结构")
         Toast.show("自动验证不支持此验证类型，请手动完成", true)
     }
 
@@ -786,14 +793,24 @@ internal object PuzzleCaptchaHook {
             Log.i(TAG, "该弹窗已提示过验证成功，忽略重复回执")
             return
         }
-        showResultToast(success)
+        showResultToast(success, CaptchaRisk.Type.DIALOG_SLIDER)
     }
 
-    /** 验证结果统一日志 + Toast 提示。 */
-    private fun showResultToast(success: Boolean) {
+    /** 验证结果统一日志 + Toast 提示；同时把权威回执写进风控中心。 */
+    private fun showResultToast(
+        success: Boolean,
+        type: CaptchaRisk.Type,
+    ) {
         val message = if (success) "自动验证完成" else "自动验证失败，请手动完成"
         Log.i(TAG, message)
         Log.record("拼图验证${if (success) "✅成功" else "❌失败"}")
+        // 这里是宿主自己的验证回执，是唯一可信的结果来源。
+        // 之前按「窗口是否关闭」去猜，出现过日志写失败、实际已经通过的情况。
+        if (success) {
+            CaptchaRisk.verified(type, "宿主验证回执成功")
+        } else {
+            CaptchaRisk.failed(type, "宿主验证回执失败")
+        }
         Toast.show(message, true)
     }
 

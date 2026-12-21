@@ -165,10 +165,10 @@ index 00000000..eda9ecd6
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaDirectDriver.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaDirectDriver.kt
 new file mode 100644
-index 00000000..97577788
+index 00000000..70860ce5
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaDirectDriver.kt
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,380 @@
 +package io.github.aoguai.sesameag.hook.captcha
 +
 +import android.app.Dialog
@@ -178,7 +178,6 @@ index 00000000..97577788
 +import android.view.MotionEvent
 +import android.view.View
 +import io.github.aoguai.sesameag.util.Log
-+import io.github.aoguai.sesameag.util.RiskReport
 +import java.lang.reflect.Constructor
 +import java.lang.reflect.Field
 +import java.lang.reflect.Method
@@ -430,10 +429,9 @@ index 00000000..97577788
 +        val count = submitAttempts[dialog] ?: 0
 +        if (count >= MAX_DIRECT_SUBMIT_ATTEMPTS) {
 +            Log.i(TAG, "自动提交已达上限 $MAX_DIRECT_SUBMIT_ATTEMPTS 次，保留手动验证")
-+            RiskReport.report(
-+                result = RiskReport.Result.MANUAL_REQUIRED,
-+                rpc = "CaptchaDirectSubmit",
-+                note = "自动提交已达上限 $MAX_DIRECT_SUBMIT_ATTEMPTS 次，需人工完成验证",
++            CaptchaRisk.manual(
++                CaptchaRisk.Type.DIALOG_AUTO_SUBMIT,
++                "自动提交已达上限 $MAX_DIRECT_SUBMIT_ATTEMPTS 次，需人工完成验证",
 +            )
 +            return false
 +        }
@@ -1518,10 +1516,10 @@ index 00000000..e5cc0dd7
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPageHandler.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPageHandler.kt
 new file mode 100644
-index 00000000..d073eb28
+index 00000000..06a08aa0
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPageHandler.kt
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,251 @@
 +package io.github.aoguai.sesameag.hook.captcha
 +
 +import android.app.Activity
@@ -1532,7 +1530,6 @@ index 00000000..d073eb28
 +import android.view.ViewGroup
 +import android.widget.TextView
 +import io.github.aoguai.sesameag.util.Log
-+import io.github.aoguai.sesameag.util.RiskReport
 +import io.github.aoguai.sesameag.util.RandomUtil
 +import java.util.Random
 +import java.util.concurrent.atomic.AtomicBoolean
@@ -1590,6 +1587,7 @@ index 00000000..d073eb28
 +            return true // 已经在处理，告知上层已接管，避免重复触发
 +        }
 +        Log.record("滑动验证🆘发现滑动验证文本:${slideText.text}")
++        CaptchaRisk.detected(CaptchaRisk.Type.PAGE_SLIDER, "发现滑动验证文本:${slideText.text}")
 +        // 等待界面稳定后再动手（GR 在主线程 sleep 500ms，这里改成延后执行，不阻塞宿主主线程）。
 +        MAIN.postDelayed({ performSlide(activity, slideText) }, 500L)
 +        return true
@@ -1600,6 +1598,7 @@ index 00000000..d073eb28
 +            val sliderView = findSliderView(slideText)
 +            if (sliderView == null) {
 +                Log.record("滑动验证🆘未能找到可操作的滑块视图，滑动无法执行。")
++                CaptchaRisk.manual(CaptchaRisk.Type.PAGE_SLIDER, "未能找到可操作的滑块视图")
 +                busy.set(false)
 +                return
 +            }
@@ -1607,6 +1606,7 @@ index 00000000..d073eb28
 +            if (coordinates == null) {
 +                Log.record("滑动验证🆘计算滑动坐标失败，滑动无法执行。")
 +                Log.error(TAG, "滑动验证🆘计算滑动坐标失败，滑动无法执行。")
++                CaptchaRisk.manual(CaptchaRisk.Type.PAGE_SLIDER, "计算滑动坐标失败")
 +                busy.set(false)
 +                return
 +            }
@@ -1627,6 +1627,7 @@ index 00000000..d073eb28
 +        } catch (e: Exception) {
 +            Log.record("滑动验证🆘处理滑动验证码时发生错误: $e")
 +            Log.error(TAG, "滑动验证🆘处理滑动验证码时发生错误: $e")
++            CaptchaRisk.manual(CaptchaRisk.Type.PAGE_SLIDER, "处理滑动验证时抛异常: ${e.javaClass.simpleName}")
 +            busy.set(false)
 +        }
 +    }
@@ -1637,18 +1638,10 @@ index 00000000..d073eb28
 +            val stillThere = decor != null && findSlideText(decor) != null
 +            if (stillThere) {
 +                Log.record("滑动验证🆘滑动后验证文本仍在，本次未通过")
-+                RiskReport.report(
-+                    result = RiskReport.Result.VERIFY_FAILED,
-+                    rpc = "SliderCaptcha",
-+                    note = "滑动后验证文本仍在",
-+                )
++                CaptchaRisk.failed(CaptchaRisk.Type.PAGE_SLIDER, "滑动后验证文本仍在")
 +            } else {
 +                Log.record("滑动验证✅验证文本已消失，处理完成")
-+                RiskReport.report(
-+                    result = RiskReport.Result.AUTO_VERIFIED,
-+                    rpc = "SliderCaptcha",
-+                    note = "滑动后验证文本已消失",
-+                )
++                CaptchaRisk.verified(CaptchaRisk.Type.PAGE_SLIDER, "滑动后验证文本已消失")
 +            }
 +        } finally {
 +            busy.set(false)
@@ -1780,10 +1773,10 @@ index 00000000..d073eb28
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPuzzleSolver.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPuzzleSolver.kt
 new file mode 100644
-index 00000000..3279c8bc
+index 00000000..0b5e198c
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaPuzzleSolver.kt
-@@ -0,0 +1,879 @@
+@@ -0,0 +1,874 @@
 +package io.github.aoguai.sesameag.hook.captcha
 +
 +import android.app.Activity
@@ -1800,7 +1793,6 @@ index 00000000..3279c8bc
 +import android.view.ViewGroup
 +import android.view.Window
 +import io.github.aoguai.sesameag.util.Log
-+import io.github.aoguai.sesameag.util.RiskReport
 +import io.github.aoguai.sesameag.util.RandomUtil
 +import java.lang.ref.WeakReference
 +import java.util.Collections
@@ -2048,12 +2040,9 @@ index 00000000..3279c8bc
 +        if (action == null || fallbackFired) return
 +        fallbackFired = true
 +        Log.i(TAG, "拼图方案未完成($reason)，执行兜底逻辑")
-+        RiskReport.report(
-+            result = RiskReport.Result.VERIFY_FAILED,
-+            rpc = "PuzzleCaptcha",
-+            message = reason,
-+            note = "拼图方案未完成，已退回原有滑动兜底",
-+        )
++        // 这里不再上报 VERIFY_FAILED：兜底滑动还没执行，此刻并不知道最终结果，
++        // 先记失败会和真实结果矛盾（实测出现过「日志显示失败但实际验证通过」）。
++        // 终态统一由兜底之后宿主自己的验证回执给出（CaptchaRisk.verified / failed）。
 +        try {
 +            action.invoke()
 +        } catch (t: Throwable) {
@@ -2318,6 +2307,9 @@ index 00000000..3279c8bc
 +                mapping.clamped, match.method, match.bestScore, match.elapsedMs, slider.describe(), "异步保存",
 +            ),
 +        )
++        if (!sawPuzzle) {
++            CaptchaRisk.detected(CaptchaRisk.Type.H5_PUZZLE, "已识别拼图，开始自动拖动")
++        }
 +        sawPuzzle = true
 +        CaptchaSwipe.start(web, startX, startY, mapping.endX, startY, duration, 4f) { sent, reason ->
 +            // 按下就被视图拒绝：手指相当于没碰到控件，这次不该占用尝试次数
@@ -2340,11 +2332,7 @@ index 00000000..3279c8bc
 +                handling = false
 +                attempts.remove(web) // 验证成功：尝试次数归零
 +                Log.record("拼图验证✅成功（拖动后验证窗口已关闭）")
-+                RiskReport.report(
-+                    result = RiskReport.Result.AUTO_VERIFIED,
-+                    rpc = "PuzzleCaptcha",
-+                    note = "拖动后验证窗口已关闭",
-+                )
++                CaptchaRisk.verified(CaptchaRisk.Type.H5_PUZZLE, "拖动后验证窗口已关闭")
 +                commitHistory(pending) // 记录成功位移，并保存补齐缺口的完整图
 +                cleanupNoSlider() // 验证结束：只留包含验证码的截图
 +            }, onTimeout = {
@@ -2879,6 +2867,84 @@ index 00000000..ca34380c
 +        java.lang.Double.TYPE -> java.lang.Double::class.java
 +        java.lang.Void.TYPE -> java.lang.Void::class.java
 +        else -> type
++    }
++}
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaRisk.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaRisk.kt
+new file mode 100644
+index 00000000..c678a696
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaRisk.kt
+@@ -0,0 +1,72 @@
++package io.github.aoguai.sesameag.hook.captcha
++
++import io.github.aoguai.sesameag.util.RiskReport
++
++/**
++ * 验证码类风控事件的统一上报口。
++ *
++ * 存在的理由：[RiskReport.report] 的 `module` / `item` 默认取任务上下文，
++ * 而验证码全部发生在 hook 回调里、没有任务上下文，直接调用就会被写成 `<unknown>`，
++ * 日志里既看不出是哪种验证，也分不清同一轮里的多次验证。
++ * 这里把「验证类型」固定成枚举，保证每次命中都能解析出具体类型。
++ */
++object CaptchaRisk {
++
++    /** 风控中心里统一的模块名，避免落到 `<unknown>`。 */
++    private const val MODULE = "验证码"
++
++    /**
++     * 验证类型。新增验证方式时必须在这里加一项，不要传裸字符串。
++     *
++     * @param display 风控中心里显示的中文类型
++     * @param rpc 日志行的 rpc 字段，保持英文便于检索
++     */
++    enum class Type(
++        val display: String,
++        val rpc: String,
++    ) {
++        H5_PUZZLE("h5拼图", "H5PuzzleCaptcha"),
++        H5_PAGE("h5验证页", "H5CaptchaPage"),
++        DIALOG_SLIDER("原生弹窗滑块", "CaptchaDialogSlider"),
++        PAGE_SLIDER("原生页面滑动", "CaptchaPageSlider"),
++        DIALOG_AUTO_SUBMIT("原生弹窗自动提交", "CaptchaDirectSubmit"),
++    }
++
++    /** 命中：确认出现验证，自动处理尚未结束。 */
++    fun detected(
++        type: Type,
++        note: String? = null,
++    ) = report(RiskReport.Result.DETECTED, type, note)
++
++    /** 自动验证通过。必须来自身份明确的成功回执，不能用「窗口是否关闭」去猜。 */
++    fun verified(
++        type: Type,
++        note: String? = null,
++    ) = report(RiskReport.Result.AUTO_VERIFIED, type, note)
++
++    /** 自动验证失败（已确认没有通过）。 */
++    fun failed(
++        type: Type,
++        note: String? = null,
++    ) = report(RiskReport.Result.VERIFY_FAILED, type, note)
++
++    /** 无法自动处理，需要人工完成。 */
++    fun manual(
++        type: Type,
++        note: String? = null,
++    ) = report(RiskReport.Result.MANUAL_REQUIRED, type, note)
++
++    private fun report(
++        result: RiskReport.Result,
++        type: Type,
++        note: String?,
++    ) {
++        RiskReport.report(
++            result = result,
++            module = MODULE,
++            rpc = type.rpc,
++            item = type.display,
++            note = note,
++        )
 +    }
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSampleArchive.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/CaptchaSampleArchive.kt
@@ -5094,10 +5160,10 @@ index 00000000..061ecf82
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/PuzzleCaptchaHook.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/PuzzleCaptchaHook.kt
 new file mode 100644
-index 00000000..218589c9
+index 00000000..39da0b0d
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/captcha/PuzzleCaptchaHook.kt
-@@ -0,0 +1,1152 @@
+@@ -0,0 +1,1169 @@
 +package io.github.aoguai.sesameag.hook.captcha
 +
 +import android.app.Activity
@@ -5328,6 +5394,11 @@ index 00000000..218589c9
 +                "view=${view?.javaClass?.name ?: "null"} tips=$tips 模式=$mode",
 +        )
 +        if (map == null && view == null) return
++        // 命中：先落一条「已命中」，保证风控中心不会因为后面某条自动方案没走通而漏记。
++        CaptchaRisk.detected(
++            CaptchaRisk.Type.DIALOG_SLIDER,
++            "弹窗 ${dialog.javaClass.simpleName} tips=$tips view=${view?.javaClass?.simpleName ?: "null"}",
++        )
 +        if (view != null && viewDumped.compareAndSet(false, true)) dumpStructure(view.javaClass)
 +
 +        if (handleDialogShownLegacy(dialog, tips, view)) return
@@ -5757,11 +5828,11 @@ index 00000000..218589c9
 +                                    chain.args.getOrNull(1),
 +                                ) { success ->
 +                                    notifyPageResult(success)
-+                                    showResultToast(success)
++                                    showResultToast(success, CaptchaRisk.Type.H5_PAGE)
 +                                }
 +                                if (!ok) {
 +                                    notifyPageResult(false)
-+                                    showResultToast(false)
++                                    showResultToast(false, CaptchaRisk.Type.H5_PAGE)
 +                                }
 +                            }
 +                        }
@@ -5865,6 +5936,7 @@ index 00000000..218589c9
 +        lastPageManualAt = now
 +        Log.record("拼图验证❌失败（页面拼图与本地滑动都未通过），请手动完成验证")
 +        Log.error("拼图验证❌失败（页面拼图与本地滑动都未通过），请手动完成验证")
++        CaptchaRisk.manual(CaptchaRisk.Type.H5_PAGE, "页面拼图与本地滑动都未通过")
 +        Toast.show("自动验证未通过，请手动完成", true)
 +    }
 +
@@ -5873,6 +5945,7 @@ index 00000000..218589c9
 +        if (manualNeededReported.put(target, true) != null) return
 +        Log.i(TAG, "自动验证不支持当前弹窗结构，保留弹窗等待手动验证: $tips")
 +        Log.record("拼图验证⚠️ 无自动验证能力，需手动完成")
++        CaptchaRisk.manual(CaptchaRisk.Type.DIALOG_SLIDER, tips ?: "不支持的弹窗结构")
 +        Toast.show("自动验证不支持此验证类型，请手动完成", true)
 +    }
 +
@@ -5886,14 +5959,24 @@ index 00000000..218589c9
 +            Log.i(TAG, "该弹窗已提示过验证成功，忽略重复回执")
 +            return
 +        }
-+        showResultToast(success)
++        showResultToast(success, CaptchaRisk.Type.DIALOG_SLIDER)
 +    }
 +
-+    /** 验证结果统一日志 + Toast 提示。 */
-+    private fun showResultToast(success: Boolean) {
++    /** 验证结果统一日志 + Toast 提示；同时把权威回执写进风控中心。 */
++    private fun showResultToast(
++        success: Boolean,
++        type: CaptchaRisk.Type,
++    ) {
 +        val message = if (success) "自动验证完成" else "自动验证失败，请手动完成"
 +        Log.i(TAG, message)
 +        Log.record("拼图验证${if (success) "✅成功" else "❌失败"}")
++        // 这里是宿主自己的验证回执，是唯一可信的结果来源。
++        // 之前按「窗口是否关闭」去猜，出现过日志写失败、实际已经通过的情况。
++        if (success) {
++            CaptchaRisk.verified(type, "宿主验证回执成功")
++        } else {
++            CaptchaRisk.failed(type, "宿主验证回执失败")
++        }
 +        Toast.show(message, true)
 +    }
 +
@@ -6463,7 +6546,7 @@ index 7e747418..0bf686aa 100644
          if (remote) remoteSession.get()!!.remove(file.collection, file.owner, file.resourceName)
          else file.localFile().let { target ->
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
-index 64418a2f..9f8230e8 100644
+index 64418a2f..bc1650d6 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 @@ -26,6 +26,7 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
@@ -6484,6 +6567,86 @@ index 64418a2f..9f8230e8 100644
                  resetCounters()
              }
  
+@@ -534,6 +538,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+                     else -> "连续 ${idleMs}ms 无执行活动，超过 ${timeoutMs}ms"
+                 }
+                 val stage = task.executionStartupStage(job) ?: "未取得启动阶段"
++                // 原因必须留到执行摘要里：以前只写进这一行日志，摘要里只剩一个「中断」计数。
++                interruptReasons.putIfAbsent(taskId, "$reason（最后阶段：$stage）")
+                 Log.record(TAG, "⏸ 中断任务: $taskId，原因: $reason，最后阶段：$stage")
+                 return if (interrupted) TaskExecutionOutcome.CANCELLED else TaskExecutionOutcome.FAILED
+             }
+@@ -554,6 +560,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+         }
+     }
+ 
++    /** 中断原因：任务名 → 原因（含最后阶段），供执行摘要说明「为什么中断」。 */
++    private val interruptReasons = java.util.concurrent.ConcurrentHashMap<String, String>()
++
++    /** 续接说明：任务名 → 续接时间/处理方，供执行摘要说明「什么时候继续」。 */
++    private val deferredNotes = java.util.concurrent.ConcurrentHashMap<String, String>()
++
++    /** 续接说明：能查到已登记的续接计划就给出预计时间。 */
++    private fun describeDeferred(taskId: String): String {
++        val next = runCatching {
++            io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleRegistry.list()
++                .filter {
++                    it.state == io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleState.SCHEDULED &&
++                        it.name.contains(taskId, ignoreCase = true)
++                }
++                .minByOrNull { it.triggerAtMs }
++        }.getOrNull()
++        return if (next != null) {
++            "续接时间 ${TimeUtil.getTimeStr(next.triggerAtMs)}"
++        } else {
++            "已登记续接，到期动作由所属流程继续处理"
++        }
++    }
++
+     private fun recordTaskOutcome(
+         taskId: String,
+         roundStartTime: Long,
+@@ -593,11 +622,15 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+             }
+             TaskExecutionOutcome.CANCELLED -> {
+                 cancelledCount.incrementAndGet()
+-                Log.record(TAG, "⏸ 中断: $taskId ($timing)$reason")
++                val detail = message ?: interruptReasons[taskId] ?: "未记录原因"
++                interruptReasons[taskId] = detail
++                Log.record(TAG, "⏸ 中断: $taskId ($timing)，原因: $detail")
+             }
+             TaskExecutionOutcome.DEFERRED -> {
+                 deferredCount.incrementAndGet()
+-                Log.record(TAG, "⏳ 待续接: $taskId ($timing)")
++                val note = describeDeferred(taskId)
++                deferredNotes[taskId] = note
++                Log.record(TAG, "⏳ 待续接: $taskId ($timing)，$note")
+             }
+         }
+     }
+@@ -619,6 +652,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+         skippedCount.set(0)
+         cancelledCount.set(0)
+         deferredCount.set(0)
++        interruptReasons.clear()
++        deferredNotes.clear()
+         allTasksSucceeded.set(true)
+         timedTaskCount.set(0)
+         executionTimeMs.set(0L)
+@@ -661,6 +696,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+         Log.summary(TAG, "=== 执行统计 (并发模式) ===")
+         Log.summary(TAG, "总耗时: ${totalTime}ms")
+         Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
++        // 只给个数看不出发生了什么：把每个中断/续接任务的原因和时间一起打进摘要。
++        if (interruptReasons.isNotEmpty()) {
++            Log.summary(TAG, "中断详情: " + interruptReasons.entries.joinToString("；") { "${it.key}(${it.value})" })
++        }
++        if (deferredNotes.isNotEmpty()) {
++            Log.summary(TAG, "续接详情: " + deferredNotes.entries.joinToString("；") { "${it.key}(${it.value})" })
++        }
+         if (count > 0) {
+             val elapsed = executionTimeMs.get()
+             Log.summary(TAG, "计时模块: $count | 执行累计: ${elapsed}ms | 平均耗时: %.0fms".format(elapsed.toDouble() / count))
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt b/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt
 index e708a37d..75f1b5c9 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt
@@ -6682,6 +6845,37 @@ index 1de91411..2bf860d6 100644
          LogChannel.FOREST to setOf(
              "AntForest",
              "AntForestRpcCall",
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/Notify.kt b/app/src/main/java/io/github/aoguai/sesameag/util/Notify.kt
+index 2472cc5f..12e6d065 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/util/Notify.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/util/Notify.kt
+@@ -316,6 +316,16 @@ object Notify {
+             if (!isNotificationStarted) return
+         }
+         nextExecTimeCache = schedule?.takeIf { it.state == PersistentScheduleState.SCHEDULED }?.triggerAtMs ?: 0L
++        // 只显示「未能执行」等于没说原因，把 lastError 翻成能看懂的话带上。
++        val failureDetail = schedule?.lastError?.let { error ->
++            when (error) {
++                "host_process_restarted_unconfirmed" -> "宿主进程退出，执行结果未确认"
++                "account_slot_inactive" -> "账号执行授权已失效"
++                "system_alarm_schedule_failed" -> "系统闹钟注册失败"
++                "persistent_storage_unavailable" -> "持久化存储不可用"
++                else -> error
++            }
++        }
+         persistentScheduleText = when (schedule?.state) {
+             PersistentScheduleState.SCHEDULED -> when {
+                 schedule.lastError == "launch_pending" -> "正在唤醒，等待任务接收"
+@@ -329,7 +339,8 @@ object Notify {
+             }
+             PersistentScheduleState.QUEUED -> "已到期，等待执行"
+             PersistentScheduleState.RUNNING -> "本次计划执行中"
+-            PersistentScheduleState.FAILED -> "本次计划未能执行"
++            PersistentScheduleState.FAILED ->
++                if (failureDetail != null) "本次计划未能执行（$failureDetail）" else "本次计划未能执行"
+             PersistentScheduleState.EXPIRED -> "本次计划已失效"
+             else -> null
+         }
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/ResChecker.kt b/app/src/main/java/io/github/aoguai/sesameag/util/ResChecker.kt
 index b8366be4..6bf51216 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/ResChecker.kt
@@ -6701,10 +6895,10 @@ index b8366be4..6bf51216 100644
              
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/RiskReport.kt b/app/src/main/java/io/github/aoguai/sesameag/util/RiskReport.kt
 new file mode 100644
-index 00000000..392ef43e
+index 00000000..b4cb2152
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/RiskReport.kt
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,119 @@
 +package io.github.aoguai.sesameag.util
 +
 +/**
@@ -6735,6 +6929,8 @@ index 00000000..392ef43e
 +     *        但只有需要用户注意的事件才值得进总览，避免刷屏。
 +     */
 +    enum class Result(val displayName: String, val recordToOverview: Boolean) {
++        /** 命中但还没出结果：保证「所有风控都进日志」，再等后续一条终态记录。 */
++        DETECTED("已命中，自动处理中", false),
 +        AUTO_VERIFIED("自动验证通过", false),
 +        VERIFY_FAILED("自动验证失败", false),
 +        MANUAL_REQUIRED("需人工处理", true),

@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import io.github.aoguai.sesameag.util.Log
-import io.github.aoguai.sesameag.util.RiskReport
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -259,10 +258,9 @@ internal object CaptchaDirectDriver {
         val count = submitAttempts[dialog] ?: 0
         if (count >= MAX_DIRECT_SUBMIT_ATTEMPTS) {
             Log.i(TAG, "自动提交已达上限 $MAX_DIRECT_SUBMIT_ATTEMPTS 次，保留手动验证")
-            RiskReport.report(
-                result = RiskReport.Result.MANUAL_REQUIRED,
-                rpc = "CaptchaDirectSubmit",
-                note = "自动提交已达上限 $MAX_DIRECT_SUBMIT_ATTEMPTS 次，需人工完成验证",
+            CaptchaRisk.manual(
+                CaptchaRisk.Type.DIALOG_AUTO_SUBMIT,
+                "自动提交已达上限 $MAX_DIRECT_SUBMIT_ATTEMPTS 次，需人工完成验证",
             )
             return false
         }
