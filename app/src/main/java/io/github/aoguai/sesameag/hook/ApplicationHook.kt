@@ -1048,27 +1048,31 @@ class ApplicationHook {
                         }
 
                         val models = Model.modelArray.filterNotNull()
-                        // 定时 Receiver 只持短锁；用户开启 stayAwake 时才在主任务执行期间续期。
+                        // 执行期无条件持 CPU 锁：Android 的 cached-app freezer 会跳过持有 wakelock 的进程，
+                        // 没有锁时进程会在切后台后立即被冻结，协程与 delay 全部停滞，
+                        // 表现为「切后台任务暂停、回前台才继续」。
+                        // 这里刻意不看 stayAwake：那是用户存储的偏好值，老设备上存的是 false，
+                        // 依赖它会让后台执行彻底失效。
+                        if (appContext == null) {
+                            Log.record(TAG, "⚠️ 宿主 Context 为空，执行期无法持 CPU 锁，后台执行可能被系统冻结")
+                        }
                         val executionLease =
-                            appContext
-                                ?.takeIf { BaseModel.stayAwake.value == true }
-                                ?.let { context ->
-                                    WakeLockManager.acquire(
-                                        context = context,
-                                        timeoutMs = PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS,
-                                        source = "main_task",
-                                        scheduleId = activePersistentScheduleId,
-                                    )
-                                }
+                            appContext?.let { context ->
+                                WakeLockManager.acquire(
+                                    context = context,
+                                    timeoutMs = PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS,
+                                    source = "main_task",
+                                    scheduleId = activePersistentScheduleId,
+                                )
+                            }
                         val leaseRenewal = executionLease?.let { lease ->
                             launch(Dispatchers.Default) {
                                 while (isActive) {
                                     delay(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS / 2)
-                                    if (BaseModel.stayAwake.value != true) {
-                                        lease.close()
+                                    if (!lease.renew(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS)) {
+                                        Log.record(TAG, "⚠️ 执行期唤醒锁续期失败，后台执行可能被系统冻结")
                                         break
                                     }
-                                    if (!lease.renew(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS)) break
                                 }
                             }
                         }
