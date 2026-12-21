@@ -39,6 +39,10 @@ sealed interface AppRoute : NavKey {
     @Serializable
     data object AppUpdate : AppRoute
 
+    /** 任务黑名单：连续命中风控的任务与用户手动添加的任务，命中后不再执行。 */
+    @Serializable
+    data object TaskBlacklist : AppRoute
+
     @Serializable
     data class LogDetails(val source: LogSource) : AppRoute
 }

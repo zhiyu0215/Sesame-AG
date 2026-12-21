@@ -9,6 +9,7 @@ import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.util.CoroutineUtils
 import io.github.aoguai.sesameag.util.ExecutionDigest
 import io.github.aoguai.sesameag.util.RiskReport
+import io.github.aoguai.sesameag.util.RiskBlacklist
 import io.github.aoguai.sesameag.util.RiskSkipTally
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
 import io.github.aoguai.sesameag.util.TaskBlacklist
@@ -385,6 +386,8 @@ class TaskFlowEngine(
         day: String,
         initialResponse: JSONObject?,
     ): TaskFlowRunResult {
+        // 界面进程可能刚删过黑名单条目，这里重读一次，避免宿主一直用旧缓存跳过任务。
+        RiskBlacklist.refresh()
         val executed = executionState.executedActionKeys
         val capacityLimited = mutableSetOf<String>()
         val pending = mutableMapOf<String, Triple<TaskFlowItem, TaskFlowAction, TaskFlowActionResult>>()
@@ -400,6 +403,42 @@ class TaskFlowEngine(
         var progressCount = 0
         var rewardCount = 0
         var stopActions = false
+        // 本轮已经提示过的黑名单条目：同一条任务每轮只提示一次，避免刷屏。
+        val blacklistNotified = mutableSetOf<String>()
+
+        /** 黑名单与连续计数的匹配键：业务标识 + 任务 id + 标题，任一命中即算同一条任务。 */
+        fun blacklistKeysOf(
+            item: TaskFlowItem,
+            action: TaskFlowAction,
+        ): List<String> = listOf(adapter.blacklistKey(item, action), item.id, item.title)
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        /**
+         * 登记一次风控命中，连续达到阈值时自动拉进全局黑名单。
+         *
+         * 只在「刚被拉黑」的那一次输出日志，之后命中同一任务不再重复提示。
+         */
+        fun trackRiskBlacklist(
+            item: TaskFlowItem,
+            action: TaskFlowAction,
+            kind: String,
+        ) {
+            val hit = RiskBlacklist.recordRiskHit(
+                module = adapter.moduleName,
+                keys = blacklistKeysOf(item, action),
+                title = item.title.ifBlank { item.id },
+                kind = kind,
+            )
+            val entry = hit.entry ?: return
+            if (entry.hits != RiskBlacklist.HITS_TO_BLOCK) return
+            RiskReport.report(
+                result = RiskReport.Result.SKIP_TASK,
+                module = adapter.moduleName,
+                item = item.title.ifBlank { item.id },
+                note = "${entry.reason}，已加入全局黑名单，后续不再执行（可在「任务黑名单」页删除）",
+            )
+        }
 
         fun recordUnresolved(
             key: String,
@@ -438,6 +477,7 @@ class TaskFlowEngine(
                     item = item.title.ifBlank { item.id },
                     note = "业务限流，跳过该任务并继续下一条",
                 )
+                trackRiskBlacklist(item, action, "业务限流")
                 logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT, countAsFailure = false)
                 adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
                 return
@@ -446,16 +486,17 @@ class TaskFlowEngine(
             // 那会让 decideFailure 落到 STOP_TODAY_OR_CURRENT_CHAIN，整轮任务被中断。
             // I07 离线包装不算风控（isOfflineRisk 对它返回 false），真离线仍按原逻辑停止。
             if (RpcOfflineRisk.isAutoSkipEnabled() && RpcOfflineRisk.isOfflineRisk(result.code, riskText)) {
+                val riskKind = if (RpcOfflineRisk.classify(result.code, riskText) ==
+                    RpcOfflineRisk.RiskKind.HARD_BLOCK
+                ) {
+                    "风控拦截"
+                } else {
+                    "风控"
+                }
                 RiskSkipTally.record(
                     module = adapter.moduleName,
                     item = item.title.ifBlank { item.id },
-                    kind = if (RpcOfflineRisk.classify(result.code, riskText) ==
-                        RpcOfflineRisk.RiskKind.HARD_BLOCK
-                    ) {
-                        "风控拦截"
-                    } else {
-                        "风控"
-                    },
+                    kind = riskKind,
                 )
                 RiskReport.report(
                     result = RiskReport.Result.SKIP_TASK,
@@ -466,6 +507,7 @@ class TaskFlowEngine(
                     item = item.title.ifBlank { item.id },
                     note = "命中风控，跳过该任务并继续下一条",
                 )
+                trackRiskBlacklist(item, action, riskKind)
                 logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT, countAsFailure = false)
                 adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
                 return
@@ -611,6 +653,8 @@ class TaskFlowEngine(
                     adapter.afterSuccess(previous, action, result.copy(
                         success = true, progressChanged = true, deferredReason = null,
                     ))
+                    // 这条任务这一轮跑成功了：连续命中风控的计数清零，偶发风控不会攒成黑名单。
+                    RiskBlacklist.recordTaskSucceeded(adapter.moduleName, blacklistKeysOf(previous, action))
                     progressed = true
                     if (action == TaskFlowAction.RECEIVE) rewardCount++ else progressCount++
                     confirmed++
@@ -656,6 +700,23 @@ class TaskFlowEngine(
                     executionState.deferredActionKeys.remove(key)
                     executionState.deferredActionReasons.remove(key)
                     if (key !in failures && businessKey !in failures) skippedToday.add(key)
+                    continue
+                }
+                // 全局黑名单：同一任务已多次命中风控，继续请求只会加重风控，这里直接跳过该任务。
+                val blockedEntry = RiskBlacklist.isBlocked(adapter.moduleName, blacklistKeysOf(item, action))
+                if (blockedEntry != null) {
+                    executionState.deferredActionKeys.remove(key)
+                    executionState.deferredActionReasons.remove(key)
+                    skippedToday.add(key)
+                    // 同一条黑名单每轮只提示一次，避免一整个模块刷几十行同样的提示。
+                    if (blacklistNotified.add(blockedEntry.identity)) {
+                        RiskReport.report(
+                            result = RiskReport.Result.SKIP_TASK,
+                            module = adapter.moduleName,
+                            item = item.title.ifBlank { item.id },
+                            note = "命中黑名单，暂不执行（${blockedEntry.reason}）",
+                        )
+                    }
                     continue
                 }
                 val until = executionState.deferredActionKeys[key]
@@ -731,6 +792,7 @@ class TaskFlowEngine(
                     }
                     result.success && result.failureType == null -> {
                         if (result.submissionStarted != false) adapter.afterSuccess(item, action, result)
+                        RiskBlacklist.recordTaskSucceeded(adapter.moduleName, blacklistKeysOf(item, action))
                         if (result.progressChanged) {
                             if (action == TaskFlowAction.RECEIVE) rewardCount++ else progressCount++
                         }

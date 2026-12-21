@@ -20,6 +20,12 @@ object ExecutionDigest {
     /** 明细里最多列出的条数，其余合并成一句「另有 N 类」。 */
     private const val MAX_DETAIL_LINES = 30
 
+    /** 圈码 ①…⑳，超过 20 条退回「数字.」。 */
+    private val CIRCLED_NUMBERS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+
+    /** 明细项之间的分隔符，全角竖线比逗号更不容易和正文标点混淆。 */
+    private const val ITEM_SEPARATOR = " ｜ "
+
     data class Failure(
         val module: String,
         val item: String,
@@ -71,39 +77,53 @@ object ExecutionDigest {
         }
     }
 
-    fun hasFailure(): Boolean = failures.isNotEmpty()
-
-    /** 失败明细，按「模块 → 子任务」排序，供摘要逐行输出。 */
+    /**
+     * 失败明细整合成**一整行**，供摘要只写一条日志。
+     *
+     * 以前每种失败各占一行，失败一多摘要就变成一大片，很难一眼看完；
+     * 现在改为编号并列：`失败详情：①会员·抓大鹅（领取），失败代码1002，失败原因该版本未适配 ｜ ②…`
+     *
+     * 返回 null 表示本轮没有失败，调用方无需输出。
+     */
     @JvmStatic
-    fun failureLines(): List<String> {
+    fun summaryLine(): String? {
+        if (failures.isEmpty()) return null
         val sorted = failures.values.sortedWith(
             compareBy({ it.module }, { it.item }, { it.action }),
         )
-        val lines = sorted.take(MAX_DETAIL_LINES).map { failure ->
+        val body = sorted.take(MAX_DETAIL_LINES).mapIndexed { index, failure ->
             buildString {
+                append(numberMark(index))
                 append(failure.module)
-                append(" · ")
+                append("·")
                 append(failure.item)
                 if (failure.action.isNotEmpty()) {
                     append("（").append(failure.action).append("）")
                 }
-                if (failure.classification.isNotEmpty()) {
-                    append(" 分类=").append(failure.classification)
-                }
                 if (failure.code.isNotEmpty()) {
-                    append(" code=").append(failure.code)
+                    append("，失败代码").append(failure.code)
                 }
                 if (failure.message.isNotEmpty()) {
-                    append(" msg=").append(failure.message)
+                    append("，失败原因").append(failure.message)
                 }
                 if (failure.count > 1) {
-                    append(" ×").append(failure.count)
+                    append("，共").append(failure.count).append("次")
                 }
             }
-        }.toMutableList()
-        if (sorted.size > MAX_DETAIL_LINES) {
-            lines.add("另有 ${sorted.size - MAX_DETAIL_LINES} 类失败未展开，详见错误日志")
+        }.joinToString(ITEM_SEPARATOR)
+        val tail = if (sorted.size > MAX_DETAIL_LINES) {
+            "（另有 ${sorted.size - MAX_DETAIL_LINES} 类失败未展开，详见错误日志）"
+        } else {
+            ""
         }
-        return lines
+        return "失败详情：$body$tail"
     }
+
+    /** 第 index 项（从 0 开始）的编号：①…⑳，超出后用「21.」。 */
+    private fun numberMark(index: Int): String =
+        if (index < CIRCLED_NUMBERS.length) {
+            CIRCLED_NUMBERS[index].toString()
+        } else {
+            "${index + 1}."
+        }
 }

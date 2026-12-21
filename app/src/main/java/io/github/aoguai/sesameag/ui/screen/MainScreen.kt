@@ -252,6 +252,7 @@ fun MainScreen(
                 onOpenRpcDebug = { navigate(AppRoute.RpcDebug) },
                 onOpenExtendTools = { navigate(AppRoute.ExtendTools) },
                 onOpenAppUpdate = { navigate(AppRoute.AppUpdate) },
+                onOpenTaskBlacklist = { navigate(AppRoute.TaskBlacklist) },
                 onClearModuleData = {
                     interceptedEvent(MainActivity.MainUiEvent.ClearConfig)
                 },
@@ -299,6 +300,9 @@ fun MainScreen(
         }
         entry<AppRoute.AppUpdate> {
             UpdateScreen(onBack = { currentStack.removeLastOrNull() })
+        }
+        entry<AppRoute.TaskBlacklist> {
+            RiskBlacklistScreen(onBack = { currentStack.removeLastOrNull() })
         }
         entry<AppRoute.ExtendTools> {
             ExtendScreen(

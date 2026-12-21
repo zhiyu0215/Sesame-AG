@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.ColorLens
 import androidx.compose.material.icons.outlined.DeleteForever
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import io.github.aoguai.sesameag.BuildConfig
 import io.github.aoguai.sesameag.data.General
 import io.github.aoguai.sesameag.entity.UserEntity
+import io.github.aoguai.sesameag.util.RiskBlacklist
 import io.github.aoguai.sesameag.ui.compose.CommonAlertDialog
 import io.github.aoguai.sesameag.ui.screen.components.SettingsItem
 import io.github.aoguai.sesameag.ui.screen.components.SettingsSwitchItem
@@ -53,6 +55,7 @@ fun MoreContent(
     onOpenRpcDebug: () -> Unit,
     onOpenExtendTools: () -> Unit,
     onOpenAppUpdate: () -> Unit,
+    onOpenTaskBlacklist: () -> Unit,
     onClearModuleData: () -> Unit,
     onExportStorageBackup: () -> Unit,
     onRestoreStorageBackup: () -> Unit,
@@ -120,6 +123,14 @@ fun MoreContent(
                 subtitle = "为当前可执行账号运行任务",
                 icon = Icons.Outlined.RocketLaunch,
                 onClick = onOpenManualTasks,
+            )
+        }
+        item {
+            SettingsItem(
+                title = "任务黑名单",
+                subtitle = "连续命中风控 ${RiskBlacklist.HITS_TO_BLOCK} 次的任务自动加入，命中后不再执行",
+                icon = Icons.Outlined.Block,
+                onClick = onOpenTaskBlacklist,
             )
         }
         item {

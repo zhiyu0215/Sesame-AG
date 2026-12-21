@@ -460,6 +460,19 @@ index 55f30368..e80d873c 100644
 +    const val PROJECT_HOMEPAGE_URL: String = "https://github.com/zhiyu0215/Sesame-AG"
  }
  
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/AccountSlotRegistry.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/AccountSlotRegistry.kt
+index ec2040a4..77aa28f2 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/hook/AccountSlotRegistry.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/hook/AccountSlotRegistry.kt
+@@ -19,7 +19,7 @@ import java.nio.file.StandardOpenOption.CREATE
+ import java.nio.file.StandardOpenOption.WRITE
+ import java.security.MessageDigest
+ 
+-const val MAX_EXECUTABLE_ACCOUNT_SLOTS = 2
++    const val MAX_EXECUTABLE_ACCOUNT_SLOTS = 99
+ 
+ enum class AccountSlotMigrationState {
+     READY,
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
 index 808bd13f..ca659dc9 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
@@ -7075,7 +7088,7 @@ index 7e747418..0bf686aa 100644
          if (remote) remoteSession.get()!!.remove(file.collection, file.owner, file.resourceName)
          else file.localFile().let { target ->
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
-index 64418a2f..86752fee 100644
+index 64418a2f..b0ef06ee 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 @@ -9,6 +9,8 @@ import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
@@ -7203,14 +7216,13 @@ index 64418a2f..86752fee 100644
      @SuppressLint("DefaultLocale")
      private fun printExecutionSummary(startTime: Long, endTime: Long) {
          val totalTime = endTime - startTime
-@@ -661,6 +716,32 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -661,6 +716,31 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          Log.summary(TAG, "=== 执行统计 (并发模式) ===")
          Log.summary(TAG, "总耗时: ${totalTime}ms")
          Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
-+        // 只有个数无法定位问题：失败要细化到「模块 + 子任务 + 动作 + 分类/code」。
-+        if (ExecutionDigest.hasFailure()) {
-+            ExecutionDigest.failureLines().forEach { Log.summary(TAG, "失败详情: $it") }
-+        }
++        // 只有个数无法定位问题：失败要细化到「模块 + 子任务 + 代码 + 原因」。
++        // 全部失败整合成一条日志，避免失败一多摘要就变成一大片。
++        ExecutionDigest.summaryLine()?.let { Log.summary(TAG, it) }
 +        // 中断/续接同样要标明所属模块：taskId 多数是英文标识，统一转成中文模块名显示。
 +        if (interruptReasons.isNotEmpty()) {
 +            Log.summary(
@@ -7311,15 +7323,16 @@ index e708a37d..a3e44636 100644
                  TaskRpcFailureType.RETRYABLE_RPC
  
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt b/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
-index b2d7e7b3..10c057c6 100644
+index b2d7e7b3..238f50d6 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
-@@ -7,8 +7,12 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
+@@ -7,8 +7,13 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
  import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
  import io.github.aoguai.sesameag.task.TaskExecutionReport
  import io.github.aoguai.sesameag.util.CoroutineUtils
 +import io.github.aoguai.sesameag.util.ExecutionDigest
 +import io.github.aoguai.sesameag.util.RiskReport
++import io.github.aoguai.sesameag.util.RiskBlacklist
 +import io.github.aoguai.sesameag.util.RiskSkipTally
  import io.github.aoguai.sesameag.util.RpcOfflineRisk
  import io.github.aoguai.sesameag.util.TaskBlacklist
@@ -7327,7 +7340,7 @@ index b2d7e7b3..10c057c6 100644
  import io.github.aoguai.sesameag.util.TimeUtil
  import kotlinx.coroutines.CancellationException
  import org.json.JSONObject
-@@ -55,6 +59,8 @@ enum class DeferredReason {
+@@ -55,6 +60,8 @@ enum class DeferredReason {
  }
  
  enum class TaskFlowDecision {
@@ -7336,7 +7349,59 @@ index b2d7e7b3..10c057c6 100644
      BLACKLIST,
      STOP_TODAY_OR_CURRENT_CHAIN,
      MARK_HANDLED,
-@@ -407,13 +413,68 @@ class TaskFlowEngine(
+@@ -379,6 +386,8 @@ class TaskFlowEngine(
+         day: String,
+         initialResponse: JSONObject?,
+     ): TaskFlowRunResult {
++        // 界面进程可能刚删过黑名单条目，这里重读一次，避免宿主一直用旧缓存跳过任务。
++        RiskBlacklist.refresh()
+         val executed = executionState.executedActionKeys
+         val capacityLimited = mutableSetOf<String>()
+         val pending = mutableMapOf<String, Triple<TaskFlowItem, TaskFlowAction, TaskFlowActionResult>>()
+@@ -394,6 +403,42 @@ class TaskFlowEngine(
+         var progressCount = 0
+         var rewardCount = 0
+         var stopActions = false
++        // 本轮已经提示过的黑名单条目：同一条任务每轮只提示一次，避免刷屏。
++        val blacklistNotified = mutableSetOf<String>()
++
++        /** 黑名单与连续计数的匹配键：业务标识 + 任务 id + 标题，任一命中即算同一条任务。 */
++        fun blacklistKeysOf(
++            item: TaskFlowItem,
++            action: TaskFlowAction,
++        ): List<String> = listOf(adapter.blacklistKey(item, action), item.id, item.title)
++            .filter { it.isNotBlank() }
++            .distinct()
++
++        /**
++         * 登记一次风控命中，连续达到阈值时自动拉进全局黑名单。
++         *
++         * 只在「刚被拉黑」的那一次输出日志，之后命中同一任务不再重复提示。
++         */
++        fun trackRiskBlacklist(
++            item: TaskFlowItem,
++            action: TaskFlowAction,
++            kind: String,
++        ) {
++            val hit = RiskBlacklist.recordRiskHit(
++                module = adapter.moduleName,
++                keys = blacklistKeysOf(item, action),
++                title = item.title.ifBlank { item.id },
++                kind = kind,
++            )
++            val entry = hit.entry ?: return
++            if (entry.hits != RiskBlacklist.HITS_TO_BLOCK) return
++            RiskReport.report(
++                result = RiskReport.Result.SKIP_TASK,
++                module = adapter.moduleName,
++                item = item.title.ifBlank { item.id },
++                note = "${entry.reason}，已加入全局黑名单，后续不再执行（可在「任务黑名单」页删除）",
++            )
++        }
+ 
+         fun recordUnresolved(
+             key: String,
+@@ -407,13 +452,71 @@ class TaskFlowEngine(
              val failureKey = if (confirmedUnchanged == false && failedAction.isNotBlank()) failedAction else key
              if (!failures.add(failureKey)) return
              val type = result.failureType ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
@@ -7365,6 +7430,7 @@ index b2d7e7b3..10c057c6 100644
 +                    item = item.title.ifBlank { item.id },
 +                    note = "业务限流，跳过该任务并继续下一条",
 +                )
++                trackRiskBlacklist(item, action, "业务限流")
 +                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT, countAsFailure = false)
 +                adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
 +                return
@@ -7373,16 +7439,17 @@ index b2d7e7b3..10c057c6 100644
 +            // 那会让 decideFailure 落到 STOP_TODAY_OR_CURRENT_CHAIN，整轮任务被中断。
 +            // I07 离线包装不算风控（isOfflineRisk 对它返回 false），真离线仍按原逻辑停止。
 +            if (RpcOfflineRisk.isAutoSkipEnabled() && RpcOfflineRisk.isOfflineRisk(result.code, riskText)) {
++                val riskKind = if (RpcOfflineRisk.classify(result.code, riskText) ==
++                    RpcOfflineRisk.RiskKind.HARD_BLOCK
++                ) {
++                    "风控拦截"
++                } else {
++                    "风控"
++                }
 +                RiskSkipTally.record(
 +                    module = adapter.moduleName,
 +                    item = item.title.ifBlank { item.id },
-+                    kind = if (RpcOfflineRisk.classify(result.code, riskText) ==
-+                        RpcOfflineRisk.RiskKind.HARD_BLOCK
-+                    ) {
-+                        "风控拦截"
-+                    } else {
-+                        "风控"
-+                    },
++                    kind = riskKind,
 +                )
 +                RiskReport.report(
 +                    result = RiskReport.Result.SKIP_TASK,
@@ -7393,6 +7460,7 @@ index b2d7e7b3..10c057c6 100644
 +                    item = item.title.ifBlank { item.id },
 +                    note = "命中风控，跳过该任务并继续下一条",
 +                )
++                trackRiskBlacklist(item, action, riskKind)
 +                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT, countAsFailure = false)
 +                adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
 +                return
@@ -7407,7 +7475,16 @@ index b2d7e7b3..10c057c6 100644
                  else -> decideFailure(type)
              }
              if (decision == TaskFlowDecision.BLACKLIST && identity != null && TimeUtil.getDateStr() == day) {
-@@ -582,6 +643,8 @@ class TaskFlowEngine(
+@@ -550,6 +653,8 @@ class TaskFlowEngine(
+                     adapter.afterSuccess(previous, action, result.copy(
+                         success = true, progressChanged = true, deferredReason = null,
+                     ))
++                    // 这条任务这一轮跑成功了：连续命中风控的计数清零，偶发风控不会攒成黑名单。
++                    RiskBlacklist.recordTaskSucceeded(adapter.moduleName, blacklistKeysOf(previous, action))
+                     progressed = true
+                     if (action == TaskFlowAction.RECEIVE) rewardCount++ else progressCount++
+                     confirmed++
+@@ -582,6 +687,8 @@ class TaskFlowEngine(
              val waiting = linkedMapOf<String, Long>()
              val roundActions = mutableListOf<TaskFlowRoundAction>()
              for ((_, item, action) in buildActionCandidates(items, autoBlacklist)) {
@@ -7416,7 +7493,39 @@ index b2d7e7b3..10c057c6 100644
                  if (ApplicationHookConstants.isOffline()) return finish(interrupted = true)
                  val key = actionSnapshotKey(item, action)
                  val businessKey = adapter.blacklistKey(item, action)
-@@ -684,6 +747,7 @@ class TaskFlowEngine(
+@@ -595,6 +702,23 @@ class TaskFlowEngine(
+                     if (key !in failures && businessKey !in failures) skippedToday.add(key)
+                     continue
+                 }
++                // 全局黑名单：同一任务已多次命中风控，继续请求只会加重风控，这里直接跳过该任务。
++                val blockedEntry = RiskBlacklist.isBlocked(adapter.moduleName, blacklistKeysOf(item, action))
++                if (blockedEntry != null) {
++                    executionState.deferredActionKeys.remove(key)
++                    executionState.deferredActionReasons.remove(key)
++                    skippedToday.add(key)
++                    // 同一条黑名单每轮只提示一次，避免一整个模块刷几十行同样的提示。
++                    if (blacklistNotified.add(blockedEntry.identity)) {
++                        RiskReport.report(
++                            result = RiskReport.Result.SKIP_TASK,
++                            module = adapter.moduleName,
++                            item = item.title.ifBlank { item.id },
++                            note = "命中黑名单，暂不执行（${blockedEntry.reason}）",
++                        )
++                    }
++                    continue
++                }
+                 val until = executionState.deferredActionKeys[key]
+                 if (until != null && until > System.currentTimeMillis()) {
+                     waiting[key] = until
+@@ -668,6 +792,7 @@ class TaskFlowEngine(
+                     }
+                     result.success && result.failureType == null -> {
+                         if (result.submissionStarted != false) adapter.afterSuccess(item, action, result)
++                        RiskBlacklist.recordTaskSucceeded(adapter.moduleName, blacklistKeysOf(item, action))
+                         if (result.progressChanged) {
+                             if (action == TaskFlowAction.RECEIVE) rewardCount++ else progressCount++
+                         }
+@@ -684,6 +809,7 @@ class TaskFlowEngine(
                      }
                  }
              }
@@ -7424,7 +7533,7 @@ index b2d7e7b3..10c057c6 100644
              if (roundActions.isNotEmpty()) {
                  adapter.logInfo("${adapter.flowName}[轮次:$rounds][本轮动作:${describeRoundActions(roundActions)}]")
              }
-@@ -932,7 +996,20 @@ class TaskFlowEngine(
+@@ -932,7 +1058,20 @@ class TaskFlowEngine(
          result: TaskFlowActionResult,
          failureType: TaskRpcFailureType,
          decision: TaskFlowDecision,
@@ -7446,10 +7555,10 @@ index b2d7e7b3..10c057c6 100644
              buildString {
                  append(adapter.flowName)
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/navigation/AppRoute.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/navigation/AppRoute.kt
-index f9606665..531ee096 100644
+index f9606665..54a74756 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/ui/navigation/AppRoute.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/ui/navigation/AppRoute.kt
-@@ -35,6 +35,10 @@ sealed interface AppRoute : NavKey {
+@@ -35,6 +35,14 @@ sealed interface AppRoute : NavKey {
      @Serializable
      data object ExtendTools : AppRoute
  
@@ -7457,31 +7566,384 @@ index f9606665..531ee096 100644
 +    @Serializable
 +    data object AppUpdate : AppRoute
 +
++    /** 任务黑名单：连续命中风控的任务与用户手动添加的任务，命中后不再执行。 */
++    @Serializable
++    data object TaskBlacklist : AppRoute
++
      @Serializable
      data class LogDetails(val source: LogSource) : AppRoute
  }
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/MainScreen.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/MainScreen.kt
-index 492a1409..e405e180 100644
+index 492a1409..5eaea1a3 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/MainScreen.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/MainScreen.kt
-@@ -251,6 +251,7 @@ fun MainScreen(
+@@ -251,6 +251,8 @@ fun MainScreen(
                  onOpenManualTasks = { navigate(AppRoute.ManualTasks) },
                  onOpenRpcDebug = { navigate(AppRoute.RpcDebug) },
                  onOpenExtendTools = { navigate(AppRoute.ExtendTools) },
 +                onOpenAppUpdate = { navigate(AppRoute.AppUpdate) },
++                onOpenTaskBlacklist = { navigate(AppRoute.TaskBlacklist) },
                  onClearModuleData = {
                      interceptedEvent(MainActivity.MainUiEvent.ClearConfig)
                  },
-@@ -296,6 +297,9 @@ fun MainScreen(
+@@ -296,6 +298,12 @@ fun MainScreen(
                  },
              )
          }
 +        entry<AppRoute.AppUpdate> {
 +            UpdateScreen(onBack = { currentStack.removeLastOrNull() })
 +        }
++        entry<AppRoute.TaskBlacklist> {
++            RiskBlacklistScreen(onBack = { currentStack.removeLastOrNull() })
++        }
          entry<AppRoute.ExtendTools> {
              ExtendScreen(
                  onBackClick = { currentStack.removeLastOrNull() },
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/RiskBlacklistScreen.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/RiskBlacklistScreen.kt
+new file mode 100644
+index 00000000..a1ce7dbb
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/RiskBlacklistScreen.kt
+@@ -0,0 +1,339 @@
++package io.github.aoguai.sesameag.ui.screen
++
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.automirrored.outlined.ArrowBack
++import androidx.compose.material.icons.outlined.Add
++import androidx.compose.material.icons.outlined.Delete
++import androidx.compose.material.icons.outlined.DeleteForever
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.Button
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Scaffold
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.material3.TopAppBar
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import io.github.aoguai.sesameag.util.RiskBlacklist
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import java.text.SimpleDateFormat
++import java.util.Date
++import java.util.Locale
++
++/**
++ * 任务黑名单页。
++ *
++ * 黑名单是**全局**的：命中风控 3 次的自动条目和用户手动添加的条目都存在同一份文件里，
++ * 换账号后依旧生效（反复命中风控是任务本身的问题，不是账号的问题）。
++ * 这里只做展示与增删，判定逻辑在 [RiskBlacklist] 与 `TaskFlowEngine`。
++ */
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++fun RiskBlacklistScreen(onBack: () -> Unit) {
++    val scope = rememberCoroutineScope()
++    var entries by remember { mutableStateOf<List<RiskBlacklist.Entry>>(emptyList()) }
++    var isLoading by remember { mutableStateOf(true) }
++    var showAddDialog by remember { mutableStateOf(false) }
++    var showClearDialog by remember { mutableStateOf(false) }
++    var message by remember { mutableStateOf<String?>(null) }
++
++    suspend fun reload() {
++        entries = withContext(Dispatchers.IO) {
++            // 界面进程有自己的缓存，进页面和增删后都要重读文件才对得上宿主那边的实际情况。
++            runCatching {
++                RiskBlacklist.refresh()
++                RiskBlacklist.entries()
++            }.getOrDefault(emptyList())
++        }
++        isLoading = false
++    }
++
++    LaunchedEffect(Unit) { reload() }
++
++    Scaffold(
++        topBar = {
++            TopAppBar(
++                title = { Text("任务黑名单") },
++                navigationIcon = {
++                    IconButton(onClick = onBack) {
++                        Icon(
++                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
++                            contentDescription = "返回",
++                        )
++                    }
++                },
++                actions = {
++                    if (entries.isNotEmpty()) {
++                        IconButton(onClick = { showClearDialog = true }) {
++                            Icon(
++                                imageVector = Icons.Outlined.DeleteForever,
++                                contentDescription = "清空黑名单",
++                            )
++                        }
++                    }
++                },
++            )
++        },
++    ) { innerPadding ->
++        Column(
++            modifier = Modifier
++                .fillMaxSize()
++                .padding(innerPadding)
++                .verticalScroll(rememberScrollState())
++                .padding(horizontal = 16.dp, vertical = 12.dp),
++            verticalArrangement = Arrangement.spacedBy(12.dp),
++        ) {
++            RuleCard()
++
++            message?.let { text ->
++                Text(
++                    text = text,
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.primary,
++                )
++            }
++
++            OutlinedButton(
++                onClick = { showAddDialog = true },
++                modifier = Modifier.fillMaxWidth(),
++            ) {
++                Icon(
++                    imageVector = Icons.Outlined.Add,
++                    contentDescription = null,
++                    modifier = Modifier.size(18.dp),
++                )
++                Spacer(modifier = Modifier.size(8.dp))
++                Text("手动添加任务")
++            }
++
++            when {
++                isLoading -> Text(
++                    text = "正在读取黑名单…",
++                    style = MaterialTheme.typography.bodyMedium,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                )
++
++                entries.isEmpty() -> Text(
++                    text = "黑名单为空。同一任务连续命中 3 次风控后会自动出现在这里。",
++                    style = MaterialTheme.typography.bodyMedium,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                )
++
++                else -> {
++                    Text(
++                        text = "共 ${entries.size} 条（自动 ${entries.count { !it.manual }} 条，手动 ${entries.count { it.manual }} 条）",
++                        style = MaterialTheme.typography.bodySmall,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant,
++                    )
++                    entries.forEach { entry ->
++                        BlacklistRow(
++                            entry = entry,
++                            onDelete = {
++                                scope.launch {
++                                    val removed = withContext(Dispatchers.IO) {
++                                        runCatching { RiskBlacklist.remove(entry) }.getOrDefault(false)
++                                    }
++                                    message = if (removed) "已删除：${entry.displayTitle}" else "删除失败，请重试"
++                                    reload()
++                                }
++                            },
++                        )
++                    }
++                }
++            }
++        }
++    }
++
++    if (showAddDialog) {
++        AddEntryDialog(
++            onDismiss = { showAddDialog = false },
++            onConfirm = { module, taskKey ->
++                showAddDialog = false
++                scope.launch {
++                    val added = withContext(Dispatchers.IO) {
++                        runCatching { RiskBlacklist.addManually(module, taskKey, taskKey) }.getOrDefault(false)
++                    }
++                    message = if (added) "已加入黑名单：$taskKey" else "添加失败，请检查模块与任务名是否为空"
++                    reload()
++                }
++            },
++        )
++    }
++
++    if (showClearDialog) {
++        AlertDialog(
++            onDismissRequest = { showClearDialog = false },
++            title = { Text("清空黑名单") },
++            text = { Text("将清空全部黑名单与连续命中计数。清空后这些任务会重新尝试，仍可能再次命中风控。") },
++            confirmButton = {
++                TextButton(onClick = {
++                    showClearDialog = false
++                    scope.launch {
++                        val cleared = withContext(Dispatchers.IO) {
++                            runCatching { RiskBlacklist.clearAll() }.getOrDefault(false)
++                        }
++                        message = if (cleared) "黑名单已清空" else "清空失败，请重试"
++                        reload()
++                    }
++                }) { Text("清空") }
++            },
++            dismissButton = {
++                TextButton(onClick = { showClearDialog = false }) { Text("取消") }
++            },
++        )
++    }
++}
++
++/** 规则说明：为什么要拉黑、连着几次、是否跟账号走。 */
++@Composable
++private fun RuleCard() {
++    Surface(
++        modifier = Modifier.fillMaxWidth(),
++        shape = MaterialTheme.shapes.medium,
++        color = MaterialTheme.colorScheme.surfaceContainerLow,
++    ) {
++        Column(
++            modifier = Modifier.padding(16.dp),
++            verticalArrangement = Arrangement.spacedBy(6.dp),
++        ) {
++            Text(
++                text = "黑名单规则",
++                style = MaterialTheme.typography.titleSmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++            )
++            Text(
++                text = "同一任务连续 ${RiskBlacklist.HITS_TO_BLOCK} 次命中风控（业务限流 / 风控拦截）后自动加入黑名单，" +
++                    "之后执行到它会输出「命中黑名单，暂不执行」并直接跳过。",
++                style = MaterialTheme.typography.bodyMedium,
++            )
++            Text(
++                text = "中间只要成功执行过一次就重新计数，偶发风控不会攒成黑名单。黑名单全局生效，更换账号后依然有效。",
++                style = MaterialTheme.typography.bodySmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++            )
++        }
++    }
++}
++
++@Composable
++private fun BlacklistRow(
++    entry: RiskBlacklist.Entry,
++    onDelete: () -> Unit,
++) {
++    Surface(
++        modifier = Modifier.fillMaxWidth(),
++        shape = MaterialTheme.shapes.medium,
++        color = MaterialTheme.colorScheme.surfaceContainerLow,
++    ) {
++        Row(
++            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
++            verticalAlignment = Alignment.CenterVertically,
++        ) {
++            Column(modifier = Modifier.weight(1f)) {
++                Text(
++                    text = "${entry.module} · ${entry.displayTitle}",
++                    style = MaterialTheme.typography.bodyLarge,
++                    maxLines = 2,
++                    overflow = TextOverflow.Ellipsis,
++                )
++                Text(
++                    text = buildString {
++                        append(if (entry.manual) "手动添加" else entry.reason)
++                        if (entry.addedAt > 0) {
++                            append(" · ")
++                            append(formatTime(entry.addedAt))
++                        }
++                    },
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                )
++            }
++            IconButton(onClick = onDelete) {
++                Icon(
++                    imageVector = Icons.Outlined.Delete,
++                    contentDescription = "删除",
++                    tint = MaterialTheme.colorScheme.error,
++                )
++            }
++        }
++    }
++}
++
++/** 手动添加：模块名按中文模块名归一化，任务名同时作为匹配键。 */
++@Composable
++private fun AddEntryDialog(
++    onDismiss: () -> Unit,
++    onConfirm: (module: String, taskKey: String) -> Unit,
++) {
++    var module by remember { mutableStateOf("") }
++    var taskKey by remember { mutableStateOf("") }
++
++    AlertDialog(
++        onDismissRequest = onDismiss,
++        title = { Text("手动添加黑名单") },
++        text = {
++            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
++                Text(
++                    text = "模块填中文模块名（如 会员、蚂蚁森林），任务填日志里看到的任务名。",
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                )
++                OutlinedTextField(
++                    value = module,
++                    onValueChange = { module = it },
++                    label = { Text("模块") },
++                    singleLine = true,
++                    modifier = Modifier.fillMaxWidth(),
++                )
++                OutlinedTextField(
++                    value = taskKey,
++                    onValueChange = { taskKey = it },
++                    label = { Text("任务名") },
++                    singleLine = true,
++                    modifier = Modifier.fillMaxWidth(),
++                )
++            }
++        },
++        confirmButton = {
++            Button(
++                onClick = { onConfirm(module.trim(), taskKey.trim()) },
++                enabled = module.isNotBlank() && taskKey.isNotBlank(),
++            ) { Text("添加") }
++        },
++        dismissButton = {
++            TextButton(onClick = onDismiss) { Text("取消") }
++        },
++    )
++}
++
++/** 加入时间只到分钟，便于对照日志里的时间点。 */
++private fun formatTime(millis: Long): String =
++    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt
 new file mode 100644
 index 00000000..3e7ee04c
@@ -7844,10 +8306,18 @@ index 00000000..3e7ee04c
 +    }
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/content/MoreContent.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/content/MoreContent.kt
-index 40933fd0..8a00cd1e 100644
+index 40933fd0..fd8c1eb7 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/content/MoreContent.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/content/MoreContent.kt
-@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.Groups
+@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.lazy.LazyColumn
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
++import androidx.compose.material.icons.outlined.Block
+ import androidx.compose.material.icons.outlined.BugReport
+ import androidx.compose.material.icons.outlined.ColorLens
+ import androidx.compose.material.icons.outlined.DeleteForever
+@@ -18,6 +19,7 @@ import androidx.compose.material.icons.outlined.Groups
  import androidx.compose.material.icons.outlined.Info
  import androidx.compose.material.icons.outlined.RocketLaunch
  import androidx.compose.material.icons.outlined.Schedule
@@ -7855,15 +8325,39 @@ index 40933fd0..8a00cd1e 100644
  import androidx.compose.material.icons.outlined.VisibilityOff
  import androidx.compose.material3.MaterialTheme
  import androidx.compose.runtime.Composable
-@@ -51,6 +52,7 @@ fun MoreContent(
+@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.dp
+ import io.github.aoguai.sesameag.BuildConfig
+ import io.github.aoguai.sesameag.data.General
+ import io.github.aoguai.sesameag.entity.UserEntity
++import io.github.aoguai.sesameag.util.RiskBlacklist
+ import io.github.aoguai.sesameag.ui.compose.CommonAlertDialog
+ import io.github.aoguai.sesameag.ui.screen.components.SettingsItem
+ import io.github.aoguai.sesameag.ui.screen.components.SettingsSwitchItem
+@@ -51,6 +54,8 @@ fun MoreContent(
      onOpenManualTasks: () -> Unit,
      onOpenRpcDebug: () -> Unit,
      onOpenExtendTools: () -> Unit,
 +    onOpenAppUpdate: () -> Unit,
++    onOpenTaskBlacklist: () -> Unit,
      onClearModuleData: () -> Unit,
      onExportStorageBackup: () -> Unit,
      onRestoreStorageBackup: () -> Unit,
-@@ -171,6 +173,15 @@ fun MoreContent(
+@@ -120,6 +125,14 @@ fun MoreContent(
+                 onClick = onOpenManualTasks,
+             )
+         }
++        item {
++            SettingsItem(
++                title = "任务黑名单",
++                subtitle = "连续命中风控 ${RiskBlacklist.HITS_TO_BLOCK} 次的任务自动加入，命中后不再执行",
++                icon = Icons.Outlined.Block,
++                onClick = onOpenTaskBlacklist,
++            )
++        }
+         item {
+             SettingsItem(
+                 title = "RPC 调试",
+@@ -171,6 +184,15 @@ fun MoreContent(
                  onClick = { showClearDialog = true },
              )
          }
@@ -8097,10 +8591,10 @@ index 00000000..5de27958
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt b/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt
 new file mode 100644
-index 00000000..5db3de21
+index 00000000..505e4672
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,129 @@
 +package io.github.aoguai.sesameag.util
 +
 +import java.util.concurrent.ConcurrentHashMap
@@ -8122,6 +8616,12 @@ index 00000000..5db3de21
 +
 +    /** 明细里最多列出的条数，其余合并成一句「另有 N 类」。 */
 +    private const val MAX_DETAIL_LINES = 30
++
++    /** 圈码 ①…⑳，超过 20 条退回「数字.」。 */
++    private val CIRCLED_NUMBERS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
++
++    /** 明细项之间的分隔符，全角竖线比逗号更不容易和正文标点混淆。 */
++    private const val ITEM_SEPARATOR = " ｜ "
 +
 +    data class Failure(
 +        val module: String,
@@ -8174,41 +8674,55 @@ index 00000000..5db3de21
 +        }
 +    }
 +
-+    fun hasFailure(): Boolean = failures.isNotEmpty()
-+
-+    /** 失败明细，按「模块 → 子任务」排序，供摘要逐行输出。 */
++    /**
++     * 失败明细整合成**一整行**，供摘要只写一条日志。
++     *
++     * 以前每种失败各占一行，失败一多摘要就变成一大片，很难一眼看完；
++     * 现在改为编号并列：`失败详情：①会员·抓大鹅（领取），失败代码1002，失败原因该版本未适配 ｜ ②…`
++     *
++     * 返回 null 表示本轮没有失败，调用方无需输出。
++     */
 +    @JvmStatic
-+    fun failureLines(): List<String> {
++    fun summaryLine(): String? {
++        if (failures.isEmpty()) return null
 +        val sorted = failures.values.sortedWith(
 +            compareBy({ it.module }, { it.item }, { it.action }),
 +        )
-+        val lines = sorted.take(MAX_DETAIL_LINES).map { failure ->
++        val body = sorted.take(MAX_DETAIL_LINES).mapIndexed { index, failure ->
 +            buildString {
++                append(numberMark(index))
 +                append(failure.module)
-+                append(" · ")
++                append("·")
 +                append(failure.item)
 +                if (failure.action.isNotEmpty()) {
 +                    append("（").append(failure.action).append("）")
 +                }
-+                if (failure.classification.isNotEmpty()) {
-+                    append(" 分类=").append(failure.classification)
-+                }
 +                if (failure.code.isNotEmpty()) {
-+                    append(" code=").append(failure.code)
++                    append("，失败代码").append(failure.code)
 +                }
 +                if (failure.message.isNotEmpty()) {
-+                    append(" msg=").append(failure.message)
++                    append("，失败原因").append(failure.message)
 +                }
 +                if (failure.count > 1) {
-+                    append(" ×").append(failure.count)
++                    append("，共").append(failure.count).append("次")
 +                }
 +            }
-+        }.toMutableList()
-+        if (sorted.size > MAX_DETAIL_LINES) {
-+            lines.add("另有 ${sorted.size - MAX_DETAIL_LINES} 类失败未展开，详见错误日志")
++        }.joinToString(ITEM_SEPARATOR)
++        val tail = if (sorted.size > MAX_DETAIL_LINES) {
++            "（另有 ${sorted.size - MAX_DETAIL_LINES} 类失败未展开，详见错误日志）"
++        } else {
++            ""
 +        }
-+        return lines
++        return "失败详情：$body$tail"
 +    }
++
++    /** 第 index 项（从 0 开始）的编号：①…⑳，超出后用「21.」。 */
++    private fun numberMark(index: Int): String =
++        if (index < CIRCLED_NUMBERS.length) {
++            CIRCLED_NUMBERS[index].toString()
++        } else {
++            "${index + 1}."
++        }
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/Files.kt b/app/src/main/java/io/github/aoguai/sesameag/util/Files.kt
 index 5681c5b0..56a1869a 100644
@@ -8434,6 +8948,418 @@ index 2472cc5f..12e6d065 100644
              PersistentScheduleState.EXPIRED -> "本次计划已失效"
              else -> null
          }
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/RiskBlacklist.kt b/app/src/main/java/io/github/aoguai/sesameag/util/RiskBlacklist.kt
+new file mode 100644
+index 00000000..520e8500
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/util/RiskBlacklist.kt
+@@ -0,0 +1,406 @@
++package io.github.aoguai.sesameag.util
++
++import org.json.JSONArray
++import org.json.JSONObject
++import java.io.File
++
++/**
++ * 风控全局黑名单。
++ *
++ * 解决的问题：同一个任务**每天**都命中风控，说明这条任务本身已经不可用，
++ * 继续请求只会加重风控并刷屏。因此在同一任务连续命中 [HITS_TO_BLOCK] 次风控后，
++ * 自动把它加入黑名单，之后执行到它时直接跳过并输出「命中黑名单，暂不执行」。
++ *
++ * 三条刻意的设计：
++ * 1. **全局**：文件放在 `config/risk_blacklist.json`（不带用户目录），换账号后依然生效，
++ *    因为反复命中风控是任务本身的问题，不是某个账号的问题。
++ * 2. **连续**：只要该任务成功执行过一次就清零连续计数（[recordTaskSucceeded]），
++ *    偶发风控不会攒成黑名单。
++ * 3. **可编辑**：条目里区分「自动加入」与「手动加入」，用户可以在「任务黑名单」页删除或自行添加。
++ *
++ * 存储用 `org.json` 手写序列化，不用 Jackson：本对象会在宿主进程里被任务流调用，
++ * 结构简单且必须能容忍旧文件损坏，解析失败时按空名单处理即可。
++ */
++object RiskBlacklist {
++
++    /** 连续命中多少次风控后自动拉黑。 */
++    const val HITS_TO_BLOCK = 3
++
++    /** 黑名单文件（全局，不在用户目录下）。 */
++    private const val FILE_NAME = "risk_blacklist.json"
++
++    private const val VERSION = 1
++
++    /** 白名单里单条目的别名上限，避免无意义膨胀。 */
++    private const val MAX_KEYS_PER_ENTRY = 6
++
++    private const val MAX_REASON_LENGTH = 120
++
++    /** 一条黑名单：用户看到的「模块 + 任务」，内部用 keys 匹配。 */
++    data class Entry(
++        val module: String,
++        val keys: List<String>,
++        val title: String,
++        val reason: String,
++        val addedAt: Long,
++        val hits: Int,
++        val manual: Boolean,
++    ) {
++        /** 展示名：标题优先，没有标题就退回第一个标识。 */
++        val displayTitle: String
++            get() = title.ifBlank { keys.firstOrNull().orEmpty() }
++
++        val identity: String
++            get() = "$module|${keys.firstOrNull().orEmpty()}"
++    }
++
++    /** 一次风控登记的结果，供调用方决定要不要额外提示。 */
++    data class HitResult(
++        val hits: Int,
++        val blocked: Boolean,
++        val entry: Entry?,
++    )
++
++    /** 连续命中计数（不落成黑名单前只在这里攒）。 */
++    private data class Streak(
++        val module: String,
++        val keys: MutableList<String>,
++        var title: String,
++        var hits: Int,
++        var reason: String,
++        var updatedAt: Long,
++    )
++
++    private val lock = Any()
++
++    private val blocked = LinkedHashMap<String, Entry>()
++
++    private val streaks = LinkedHashMap<String, Streak>()
++
++    private var loaded = false
++
++    private fun storeFile(): File = Files.child(Files.CONFIG_DIR, FILE_NAME)
++
++    // ---------------------------------------------------------------- 查询
++
++    /**
++     * 强制重新读盘。
++     *
++     * 宿主进程和模块界面是两个进程，各自有一份内存缓存：用户在界面上删除/添加后，
++     * 宿主里那份缓存不会自动失效，所以每次任务流开始新一轮时调这里重读一次文件。
++     */
++    @JvmStatic
++    fun refresh() {
++        synchronized(lock) {
++            loaded = false
++            blocked.clear()
++            streaks.clear()
++            ensureLoaded()
++        }
++    }
++
++    /** 全部黑名单条目，按「是否自动加入 → 模块 → 任务名」排序。 */
++    @JvmStatic
++    fun entries(): List<Entry> = synchronized(lock) {
++        ensureLoaded()
++        blocked.values.sortedWith(
++            compareBy({ it.manual }, { it.module }, { it.displayTitle }),
++        )
++    }
++
++    /**
++     * 判断该任务是否在黑名单里，命中返回对应条目，否则 null。
++     *
++     * [keys] 传该任务可能用到的所有标识（业务标识、任务 id），任一命中即算命中，
++     * 这样不同动作（领取/完成）产生的不同 key 也能对上同一条黑名单。
++     */
++    @JvmStatic
++    fun isBlocked(module: String?, keys: Collection<String>): Entry? {
++        return synchronized(lock) {
++            ensureLoaded()
++            val moduleName = normalizeModule(module)
++            val candidates = normalizeKeys(keys)
++            if (candidates.isEmpty()) return null
++            blocked.values.firstOrNull { it.module == moduleName && it.matches(candidates) }
++        }
++    }
++
++    // ---------------------------------------------------------------- 写入
++
++    /**
++     * 登记一次风控命中；达到阈值时自动拉黑。
++     *
++     * @param keys 任务标识（[isBlocked] 用同一套），第一个非空值作为主键。
++     * @param title 任务标题，展示给用户。
++     * @param kind 风控类型（业务限流 / 风控拦截），写进条目原因。
++     */
++    @JvmStatic
++    fun recordRiskHit(
++        module: String?,
++        keys: Collection<String>,
++        title: String?,
++        kind: String?,
++    ): HitResult {
++        return synchronized(lock) {
++            ensureLoaded()
++            val moduleName = normalizeModule(module)
++            val candidates = normalizeKeys(keys)
++            if (candidates.isEmpty()) {
++                return HitResult(hits = 0, blocked = false, entry = null)
++            }
++            val primaryKey = "$moduleName|${candidates.first()}"
++
++            val existingEntry = blocked.values.firstOrNull { it.module == moduleName && it.matches(candidates) }
++            if (existingEntry != null) {
++                // 已在黑名单里再次命中风控：只累加命中次数，不再重复拉黑。
++                val updated = existingEntry.copy(hits = existingEntry.hits + 1)
++                blocked[existingEntry.identity] = updated
++                persist()
++                return HitResult(hits = updated.hits, blocked = true, entry = updated)
++            }
++
++            val streak = streaks[primaryKey]
++                ?: streaks.values.firstOrNull { it.module == moduleName && it.matches(candidates) }
++            val hits = (streak?.hits ?: 0) + 1
++            val reasonText = kind?.trim().orEmpty()
++            if (streak == null) {
++                streaks[primaryKey] = Streak(
++                    module = moduleName,
++                    keys = candidates.toMutableList(),
++                    title = title?.trim().orEmpty(),
++                    hits = hits,
++                    reason = reasonText,
++                    updatedAt = System.currentTimeMillis(),
++                )
++            } else {
++                streak.hits = hits
++                streak.updatedAt = System.currentTimeMillis()
++                if (title?.isNotBlank() == true) streak.title = title.trim()
++                if (reasonText.isNotEmpty()) streak.reason = reasonText
++            }
++
++            if (hits < HITS_TO_BLOCK) {
++                persist()
++                return HitResult(hits = hits, blocked = false, entry = null)
++            }
++
++            // 达到阈值：移除连续计数，落成黑名单条目。
++            streaks.remove(primaryKey)
++            streaks.remove("$moduleName|${streak?.keys?.firstOrNull().orEmpty()}")
++            val titleText = (title?.trim().orEmpty().ifEmpty { streak?.title.orEmpty() })
++            val reason = "连续${HITS_TO_BLOCK}次命中风控" +
++                reasonText.takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
++            val entry = Entry(
++                module = moduleName,
++                keys = (candidates + (streak?.keys.orEmpty())).distinct().take(MAX_KEYS_PER_ENTRY),
++                title = titleText,
++                reason = reason.take(MAX_REASON_LENGTH),
++                addedAt = System.currentTimeMillis(),
++                hits = hits,
++                manual = false,
++            )
++            blocked[entry.identity] = entry
++            persist()
++            HitResult(hits = hits, blocked = true, entry = entry)
++        }
++    }
++
++    /**
++     * 该任务成功执行了一次，清零连续命中计数。
++     *
++     * 「连续 3 次」依赖这里：偶发命中被成功打断后重新计数。
++     */
++    @JvmStatic
++    fun recordTaskSucceeded(module: String?, keys: Collection<String>) {
++        synchronized(lock) {
++            ensureLoaded()
++            val moduleName = normalizeModule(module)
++            val candidates = normalizeKeys(keys)
++            if (candidates.isEmpty()) return
++            val removed = streaks.entries.removeAll { (_, streak) ->
++                streak.module == moduleName && streak.matches(candidates)
++            }
++            if (removed) persist()
++        }
++    }
++
++    /** 手动加入黑名单（用户自己认定某条任务不要跑了）。 */
++    @JvmStatic
++    fun addManually(
++        module: String?,
++        taskKey: String?,
++        title: String?,
++        reason: String? = null,
++    ): Boolean {
++        return synchronized(lock) {
++            ensureLoaded()
++            val moduleName = normalizeModule(module)
++            val candidates = normalizeKeys(listOfNotNull(taskKey))
++            if (candidates.isEmpty()) return false
++            val entry = Entry(
++                module = moduleName,
++                keys = candidates,
++                title = title?.trim().orEmpty().ifEmpty { candidates.first() },
++                reason = reason?.trim().orEmpty().ifEmpty { "手动添加" }.take(MAX_REASON_LENGTH),
++                addedAt = System.currentTimeMillis(),
++                hits = 0,
++                manual = true,
++            )
++            blocked[entry.identity] = entry
++            persist()
++            true
++        }
++    }
++
++    /** 删除一条黑名单（同时清掉它的连续计数）。 */
++    @JvmStatic
++    fun remove(entry: Entry): Boolean = synchronized(lock) {
++        ensureLoaded()
++        val removed = blocked.remove(entry.identity) != null
++        streaks.entries.removeAll { (_, streak) ->
++            streak.module == entry.module && streak.matches(entry.keys)
++        }
++        if (removed) persist()
++        removed
++    }
++
++    /** 清空全部黑名单与连续计数。 */
++    @JvmStatic
++    fun clearAll(): Boolean = synchronized(lock) {
++        ensureLoaded()
++        val changed = blocked.isNotEmpty() || streaks.isNotEmpty()
++        blocked.clear()
++        streaks.clear()
++        if (changed) persist()
++        changed
++    }
++
++    /** 该任务当前攒到第几次连续命中（0 表示没有记录），供 UI 展示。 */
++    @JvmStatic
++    fun streakHits(module: String?, keys: Collection<String>): Int = synchronized(lock) {
++        ensureLoaded()
++        val moduleName = normalizeModule(module)
++        val candidates = normalizeKeys(keys)
++        streaks.values.firstOrNull { it.module == moduleName && it.matches(candidates) }?.hits ?: 0
++    }
++
++    // ---------------------------------------------------------------- 内部
++
++    private fun normalizeModule(module: String?): String = LogCatalog.moduleDisplayName(module)
++
++    private fun normalizeKeys(keys: Collection<String>): List<String> =
++        keys.mapNotNull { raw -> raw.trim().takeIf { trimmed -> trimmed.isNotEmpty() } }
++            .distinct()
++            .take(MAX_KEYS_PER_ENTRY)
++
++    private fun Entry.matches(candidates: Collection<String>): Boolean =
++        keys.any { it in candidates }
++
++    private fun Streak.matches(candidates: Collection<String>): Boolean =
++        keys.any { it in candidates }
++
++    /**
++     * 懒加载：第一次访问才读盘。
++     *
++     * 读失败（文件损坏、存储未就绪）按空名单处理，绝不让黑名单把任务流带崩。
++     */
++    private fun ensureLoaded() {
++        if (loaded) return
++        loaded = true
++        runCatching {
++            val text = Files.readFromFile(storeFile())
++            if (text.isBlank()) return@runCatching
++            val root = JSONObject(text)
++            root.optJSONArray("entries")?.let { array ->
++                for (index in 0 until array.length()) {
++                    val item = array.optJSONObject(index) ?: continue
++                    val entry = item.toEntry() ?: continue
++                    blocked[entry.identity] = entry
++                }
++            }
++            root.optJSONArray("streaks")?.let { array ->
++                for (index in 0 until array.length()) {
++                    val item = array.optJSONObject(index) ?: continue
++                    val module = item.optString("module").trim()
++                    val keys = item.optJSONArray("keys").toStringList()
++                    if (module.isEmpty() || keys.isEmpty()) continue
++                    streaks["$module|${keys.first()}"] = Streak(
++                        module = module,
++                        keys = keys.toMutableList(),
++                        title = item.optString("title"),
++                        hits = item.optInt("hits").coerceAtLeast(0),
++                        reason = item.optString("reason"),
++                        updatedAt = item.optLong("updatedAt"),
++                    )
++                }
++            }
++        }.onFailure {
++            Log.printStackTrace("RiskBlacklist", it)
++        }
++    }
++
++    private fun JSONObject.toEntry(): Entry? {
++        val module = optString("module").trim()
++        val keys = optJSONArray("keys").toStringList()
++        if (module.isEmpty() || keys.isEmpty()) return null
++        return Entry(
++            module = module,
++            keys = keys,
++            title = optString("title"),
++            reason = optString("reason"),
++            addedAt = optLong("addedAt"),
++            hits = optInt("hits").coerceAtLeast(0),
++            manual = optBoolean("manual"),
++        )
++    }
++
++    private fun JSONArray?.toStringList(): List<String> {
++        if (this == null) return emptyList()
++        val result = mutableListOf<String>()
++        for (index in 0 until length()) {
++            val value = optString(index).trim()
++            if (value.isNotEmpty()) result.add(value)
++        }
++        return result
++    }
++
++    /** 全量写盘（结构很小，直接覆盖；先内存后磁盘，写失败不影响本次运行）。 */
++    private fun persist() {
++        runCatching {
++            val root = JSONObject()
++            root.put("version", VERSION)
++            val entryArray = JSONArray()
++            blocked.values.forEach { entry ->
++                entryArray.put(
++                    JSONObject().apply {
++                        put("module", entry.module)
++                        put("keys", JSONArray(entry.keys))
++                        put("title", entry.title)
++                        put("reason", entry.reason)
++                        put("addedAt", entry.addedAt)
++                        put("hits", entry.hits)
++                        put("manual", entry.manual)
++                    },
++                )
++            }
++            root.put("entries", entryArray)
++            val streakArray = JSONArray()
++            streaks.values.forEach { streak ->
++                streakArray.put(
++                    JSONObject().apply {
++                        put("module", streak.module)
++                        put("keys", JSONArray(streak.keys))
++                        put("title", streak.title)
++                        put("hits", streak.hits)
++                        put("reason", streak.reason)
++                        put("updatedAt", streak.updatedAt)
++                    },
++                )
++            }
++            root.put("streaks", streakArray)
++            Files.write2File(root.toString(2), storeFile())
++        }.onFailure {
++            Log.printStackTrace("RiskBlacklist", it)
++        }
++    }
++}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/RiskReport.kt b/app/src/main/java/io/github/aoguai/sesameag/util/RiskReport.kt
 new file mode 100644
 index 00000000..1c0a5f23

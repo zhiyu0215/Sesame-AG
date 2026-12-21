@@ -716,10 +716,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         Log.summary(TAG, "=== 执行统计 (并发模式) ===")
         Log.summary(TAG, "总耗时: ${totalTime}ms")
         Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
-        // 只有个数无法定位问题：失败要细化到「模块 + 子任务 + 动作 + 分类/code」。
-        if (ExecutionDigest.hasFailure()) {
-            ExecutionDigest.failureLines().forEach { Log.summary(TAG, "失败详情: $it") }
-        }
+        // 只有个数无法定位问题：失败要细化到「模块 + 子任务 + 代码 + 原因」。
+        // 全部失败整合成一条日志，避免失败一多摘要就变成一大片。
+        ExecutionDigest.summaryLine()?.let { Log.summary(TAG, it) }
         // 中断/续接同样要标明所属模块：taskId 多数是英文标识，统一转成中文模块名显示。
         if (interruptReasons.isNotEmpty()) {
             Log.summary(
