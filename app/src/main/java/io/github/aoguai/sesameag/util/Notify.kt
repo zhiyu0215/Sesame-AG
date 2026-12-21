@@ -316,6 +316,16 @@ object Notify {
             if (!isNotificationStarted) return
         }
         nextExecTimeCache = schedule?.takeIf { it.state == PersistentScheduleState.SCHEDULED }?.triggerAtMs ?: 0L
+        // 只显示「未能执行」等于没说原因，把 lastError 翻成能看懂的话带上。
+        val failureDetail = schedule?.lastError?.let { error ->
+            when (error) {
+                "host_process_restarted_unconfirmed" -> "宿主进程退出，执行结果未确认"
+                "account_slot_inactive" -> "账号执行授权已失效"
+                "system_alarm_schedule_failed" -> "系统闹钟注册失败"
+                "persistent_storage_unavailable" -> "持久化存储不可用"
+                else -> error
+            }
+        }
         persistentScheduleText = when (schedule?.state) {
             PersistentScheduleState.SCHEDULED -> when {
                 schedule.lastError == "launch_pending" -> "正在唤醒，等待任务接收"
@@ -329,7 +339,8 @@ object Notify {
             }
             PersistentScheduleState.QUEUED -> "已到期，等待执行"
             PersistentScheduleState.RUNNING -> "本次计划执行中"
-            PersistentScheduleState.FAILED -> "本次计划未能执行"
+            PersistentScheduleState.FAILED ->
+                if (failureDetail != null) "本次计划未能执行（$failureDetail）" else "本次计划未能执行"
             PersistentScheduleState.EXPIRED -> "本次计划已失效"
             else -> null
         }

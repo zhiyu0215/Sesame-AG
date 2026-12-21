@@ -157,6 +157,18 @@ object Files {
 
     fun readText(file: File): String = if (file is StoreFile) StoreAccess.read(file) else file.readText(Charsets.UTF_8)
 
+    /** 读取整文件字节（截图、压缩包等二进制内容）。 */
+    fun readBytes(file: File): ByteArray = withInputStream(file) { it.readBytes() }
+
+    /** 整文件写入字节内容；宿主进程同样走存储服务，不直接碰模块私有路径。 */
+    fun writeBytes(file: File, data: ByteArray): Boolean = try {
+        if (file is StoreFile) StoreAccess.writeBytes(file, data) else file.writeBytes(data)
+        true
+    } catch (e: Exception) {
+        Log.printStackTrace(TAG, "二进制保存失败: ${file.name}", e)
+        false
+    }
+
     /**
      * 确保指定的目录存在且不是一个文件。
      */

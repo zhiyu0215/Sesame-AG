@@ -29,6 +29,7 @@ import io.github.aoguai.sesameag.entity.AlipayVersion
 import io.github.aoguai.sesameag.hook.Toast.show
 import io.github.aoguai.sesameag.hook.TokenHooker.start
 import io.github.aoguai.sesameag.hook.XposedEnv.processName
+import io.github.aoguai.sesameag.hook.captcha.PuzzleCaptchaHook
 import io.github.aoguai.sesameag.hook.internal.AlipayMiniMarkHelper
 import io.github.aoguai.sesameag.hook.internal.AuthCodeHelper
 import io.github.aoguai.sesameag.hook.internal.LocationHelper
@@ -84,6 +85,7 @@ import io.github.aoguai.sesameag.util.PermissionUtil.checkBatteryPermissions
 import io.github.aoguai.sesameag.util.TimeTriggerEvaluator
 import io.github.aoguai.sesameag.util.TimeTriggerParser
 import io.github.aoguai.sesameag.util.TimeUtil
+import io.github.aoguai.sesameag.util.SessionWakeLock
 import io.github.aoguai.sesameag.util.WakeLockManager
 import io.github.aoguai.sesameag.util.WorkflowRootGuard
 import io.github.aoguai.sesameag.util.friend.FriendRepository
@@ -298,6 +300,8 @@ class ApplicationHook {
                         AlipayMiniMarkHelper.init(classLoader!!)
                         LocationHelper.init(classLoader!!)
                         AuthCodeHelper.init(classLoader!!)
+                        // 自动验证（滑块/拼图）：弹窗拦截、页面驱动与后台验证入口。
+                        PuzzleCaptchaHook.install(classLoader!!)
 
                         initVersionInfo(packageName)
                         // Service 可能已在身份确认期间创建，补接被延后的初始化。
@@ -1045,26 +1049,20 @@ class ApplicationHook {
                         }
 
                         val models = Model.modelArray.filterNotNull()
-                        // 定时 Receiver 只持短锁；用户开启 stayAwake 时才在主任务执行期间续期。
+                        // 执行期短锁兜底；常态保活由 SessionWakeLock 全程持有（刻意不看 stayAwake）。
                         val executionLease =
-                            appContext
-                                ?.takeIf { BaseModel.stayAwake.value == true }
-                                ?.let { context ->
-                                    WakeLockManager.acquire(
-                                        context = context,
-                                        timeoutMs = PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS,
-                                        source = "main_task",
-                                        scheduleId = activePersistentScheduleId,
-                                    )
-                                }
+                            appContext?.let { context ->
+                                WakeLockManager.acquire(
+                                    context = context,
+                                    timeoutMs = PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS,
+                                    source = "main_task",
+                                    scheduleId = activePersistentScheduleId,
+                                )
+                            }
                         val leaseRenewal = executionLease?.let { lease ->
                             launch(Dispatchers.Default) {
                                 while (isActive) {
                                     delay(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS / 2)
-                                    if (BaseModel.stayAwake.value != true) {
-                                        lease.close()
-                                        break
-                                    }
                                     if (!lease.renew(PersistentScheduleDefaults.TASK_EXECUTION_WAKELOCK_MS)) break
                                 }
                             }
@@ -1103,6 +1101,9 @@ class ApplicationHook {
         private fun ensureScheduler() {
             if (appContext != null) {
                 UnifiedScheduler.initialize(appContext!!)
+                // 存活锁：宿主一初始化就持锁并定期续期，避免进程在后台被冻结后
+                // 连定时器都停掉（那样执行期的锁永远拿不到）。
+                SessionWakeLock.acquire(appContext!!)
             }
         }
 

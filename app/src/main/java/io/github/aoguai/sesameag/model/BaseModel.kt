@@ -54,6 +54,8 @@ class BaseModel : Model() {
         modelFields.addField(errNotify) // 异常通知开关
         modelFields.addField(setMaxErrorCount) // 异常次数阈值
         modelFields.addField(customRpcScheduleEnable) // 自定义RPC(配置文件+定时执行)
+        modelFields.addField(autoSlideCaptchaEnabled) // 自动处理验证码（滑块/拼图）
+        modelFields.addField(businessLimitSkipEnabled) // 风控命中自动跳过当前任务
         modelFields.addField(debugMode) // 是否开启抓包调试模式
         modelFields.addField(logTotalSizeCapMb) // 日志归档总容量上限
         modelFields.addField(sendHookData) // 启用Hook数据转发
@@ -93,8 +95,9 @@ class BaseModel : Model() {
          * 是否保持唤醒状态
          */
         val stayAwake: BooleanModelField =
-            BooleanModelField("stayAwake", "保持唤醒", false).withDesc(
-                "任务执行时保持 CPU 唤醒，不保持屏幕常亮。",
+            BooleanModelField("stayAwake", "保持唤醒", true).withDesc(
+                "任务执行时保持 CPU 唤醒，不保持屏幕常亮。关闭后更省电，但切到后台或熄屏时" +
+                    "系统可能冻结宿主进程，任务会暂停到回到前台才继续。",
             )
 
         /**
@@ -291,6 +294,24 @@ class BaseModel : Model() {
         val setMaxErrorCount: IntegerModelField =
             IntegerModelField("setMaxErrorCount", "异常次数阈值", 8).withDesc(
                 "网络或 RPC 连续异常达到该次数后进入离线冷却，并可结合异常通知提醒。",
+            )
+
+        /**
+         * 自动验证：滑块/拼图验证码自动完成。
+         */
+        val autoSlideCaptchaEnabled: BooleanModelField =
+            BooleanModelField("autoSlideCaptchaEnabled", "自动处理验证码", true).withDesc(
+                "检测到滑块/拼图验证时自动完成：优先字段直达提交，再走图像识别滑动兜底；H5 验证同样尝试。关闭后完全保留原生流程。",
+            )
+
+        /**
+         * 风控命中时自动跳过当前任务。
+         */
+        val businessLimitSkipEnabled: BooleanModelField =
+            BooleanModelField("businessLimitSkipEnabled", "风控命中自动跳过", true).withDesc(
+                "遇到风控（1009「当前参与人数过多」这类人工限流、验证拦截等）时，" +
+                    "只跳过被挡住的那一条具体任务并继续执行下一条，不会停掉整个模块；" +
+                    "跳过的任务不记录，下一轮仍会重新尝试。关闭后恢复原有行为：进入离线冷却并停掉整轮。",
             )
 
         /**

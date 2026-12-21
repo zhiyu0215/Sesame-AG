@@ -236,6 +236,34 @@ object StoreAccess {
         }
     }
 
+    /** 整文件写入二进制内容（截图/压缩包等），语义与 [write] 一致，只是不做文本编码。 */
+    internal fun writeBytes(file: StoreFile, data: ByteArray) = transaction {
+        if (!remote) {
+            atomicWrite(file.localFile(), data.inputStream())
+            checkNotNull(localChanges.get()).add(Change(file.collection, file.owner, file.resourceName))
+        } else {
+            val pipe = ParcelFileDescriptor.createReliablePipe()
+            val writer = thread(start = false, isDaemon = true, name = "SesameStoreWriter") {
+                val output = ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])
+                try {
+                    output.write(data)
+                    output.flush()
+                    output.close()
+                } catch (failure: Exception) {
+                    runCatching { pipe[1].closeWithError(failure.message ?: "write failed") }
+                } finally { runCatching { output.close() } }
+            }
+            try {
+                writer.start()
+                remoteSession.get()!!.write(file.collection, file.owner, file.resourceName, pipe[0])
+            } finally {
+                pipe[0].close()
+                pipe[1].close()
+                writer.interrupt()
+            }
+        }
+    }
+
     internal fun remove(file: StoreFile): Boolean = transaction {
         if (remote) remoteSession.get()!!.remove(file.collection, file.owner, file.resourceName)
         else file.localFile().let { target ->

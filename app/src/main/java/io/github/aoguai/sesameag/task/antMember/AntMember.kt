@@ -109,6 +109,11 @@ private fun isMemberMarketingRpcRisk(source: String, code: String, message: Stri
     if (!RpcOfflineRisk.isOfflineRisk(code, message)) {
         return false
     }
+    // 业务限流（1009「当前参与人数过多」等）不是账号风控：不停止会员任务，
+    // 交给任务层把这一条记入今日不再执行列表，其余任务继续跑。
+    if (RpcOfflineRisk.isBusinessLimit(code, message)) {
+        return false
+    }
     RpcOfflineRisk.enterOfflineIfNeeded(source, code, message)
     return true
 }
@@ -5573,6 +5578,11 @@ class AntMember : ModelTask() {
         val code = extractGoldTicketRpcCode(response)
         val message = extractGoldTicketRpcMessage(response)
         return when {
+            // 业务限流优先判定：1009「当前参与人数过多」应先跳过该条并计入今日列表，
+            // 不能落到下面的 isOfflineRisk 分支被当成可重试风控而停掉整条金票链路。
+            RpcOfflineRisk.isBusinessLimit(code, message) ->
+                TaskRpcFailureType.BUSINESS_LIMIT
+
             RpcOfflineRisk.isOfflineRisk(code, message) ->
                 TaskRpcFailureType.RETRYABLE_RPC
 

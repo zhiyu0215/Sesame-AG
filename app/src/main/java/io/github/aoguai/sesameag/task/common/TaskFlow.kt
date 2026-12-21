@@ -7,8 +7,10 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
 import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.util.CoroutineUtils
+import io.github.aoguai.sesameag.util.RiskReport
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
 import io.github.aoguai.sesameag.util.TaskBlacklist
+import io.github.aoguai.sesameag.util.TaskScope
 import io.github.aoguai.sesameag.util.TimeUtil
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -55,6 +57,8 @@ enum class DeferredReason {
 }
 
 enum class TaskFlowDecision {
+    /** 跳过当前这一条任务，继续下一条（仅本次运行内生效，不落盘）。 */
+    SKIP_CURRENT,
     BLACKLIST,
     STOP_TODAY_OR_CURRENT_CHAIN,
     MARK_HANDLED,
@@ -407,13 +411,35 @@ class TaskFlowEngine(
             val failureKey = if (confirmedUnchanged == false && failedAction.isNotBlank()) failedAction else key
             if (!failures.add(failureKey)) return
             val type = result.failureType ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
+            // 只看 failureType 不够：通用链路会把 1009 归一成 UNKNOWN_NEEDS_REVIEW，
+            // 而且 1009 本身有二义性（「当前参与人数过多」= 业务限流，「访问被拒绝」= 硬拦截），
+            // 因此再用纯函数按「code + 文案」判一次。
+            val riskText = result.message.ifBlank { result.detail }
+            val businessLimit = !result.stopCurrentRound &&
+                (type == TaskRpcFailureType.BUSINESS_LIMIT ||
+                    RpcOfflineRisk.classify(result.code, riskText) == RpcOfflineRisk.RiskKind.BUSINESS_LIMIT)
+            if (businessLimit) {
+                // 业务限流不代表这条任务不可完成：只跳过本次运行里的这一条，
+                // 不写任务黑名单、不落盘，下一轮仍会重新尝试。
+                autoBlacklist.add(failedAction)
+                RiskReport.report(
+                    result = RiskReport.Result.SKIP_TASK,
+                    module = adapter.moduleName,
+                    rpc = result.rpc.ifBlank { action.logName },
+                    code = result.code,
+                    message = riskText,
+                    item = item.title.ifBlank { item.id },
+                    note = "业务限流，跳过该任务并继续下一条",
+                )
+                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT)
+                adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
+                return
+            }
             val decision = when {
                 result.stopCurrentRound || confirmedUnchanged == false -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
                 confirmedUnchanged == true -> TaskFlowDecision.BLACKLIST
                 type == TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW && result.code.isBlank() &&
                     result.submissionStarted != true -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
-                type == TaskRpcFailureType.BUSINESS_LIMIT && result.submissionStarted == false ->
-                    TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
                 else -> decideFailure(type)
             }
             if (decision == TaskFlowDecision.BLACKLIST && identity != null && TimeUtil.getDateStr() == day) {
@@ -582,6 +608,8 @@ class TaskFlowEngine(
             val waiting = linkedMapOf<String, Long>()
             val roundActions = mutableListOf<TaskFlowRoundAction>()
             for ((_, item, action) in buildActionCandidates(items, autoBlacklist)) {
+                // 给风控日志留下「当前是哪条具体任务」的上下文，命中时才能细化到任务级。
+                TaskScope.enter(adapter.moduleName, item.id, item.title)
                 if (ApplicationHookConstants.isOffline()) return finish(interrupted = true)
                 val key = actionSnapshotKey(item, action)
                 val businessKey = adapter.blacklistKey(item, action)
@@ -684,6 +712,7 @@ class TaskFlowEngine(
                     }
                 }
             }
+            TaskScope.clear()
             if (roundActions.isNotEmpty()) {
                 adapter.logInfo("${adapter.flowName}[轮次:$rounds][本轮动作:${describeRoundActions(roundActions)}]")
             }

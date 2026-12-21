@@ -26,6 +26,7 @@ enum class LogTechKind(val displayName: String) {
     RUNTIME("运行时"),
     DEBUG("调试"),
     ERROR("错误"),
+    RISK("风控"),
     CAPTURE("抓包"),
     SYSTEM("系统");
 }
@@ -79,6 +80,16 @@ enum class LogChannel(
         viewerGroup = LogViewerGroup.OVERVIEW,
         mirrorToRecord = true,
         visibleInViewer = true
+    ),
+    RISK(
+        loggerName = "risk",
+        displayName = "风控中心",
+        moduleDomain = LogModuleDomain.SYSTEM,
+        techKind = LogTechKind.RISK,
+        description = "风控拦截、业务限流与验证码处理结果：哪条具体任务、什么风控类型、最终是自动过验证还是跳过",
+        viewerGroup = LogViewerGroup.OVERVIEW,
+        visibleInViewer = true,
+        logTag = "风控"
     ),
     COMMON(
         loggerName = "common",
@@ -305,6 +316,11 @@ object LogCatalog {
     val channels: List<LogChannel> = LogChannel.entries
 
     private val channelSourceTagAliases: Map<LogChannel, Set<String>> = mapOf(
+        LogChannel.RISK to setOf(
+            "风控",
+            "RiskReport",
+            "CaptchaRisk"
+        ),
         LogChannel.FOREST to setOf(
             "AntForest",
             "AntForestRpcCall",

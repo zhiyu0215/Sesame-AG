@@ -684,7 +684,7 @@ class GameTask private constructor(
             if (token == null) {
                 GameTaskSingleReportResult(
                     false, "登录失败：HTTP=$responseCode", RpcOfflineRisk.extractCode(response),
-                    responseText, stopCurrentRound = responseCode in setOf(401, 403) || RpcOfflineRisk.isOfflineRisk(response),
+                    responseText, stopCurrentRound = responseCode in setOf(401, 403) || RpcOfflineRisk.isHardOfflineRisk(response),
                 )
             } else {
                 check(sessionCurrent()) { "账号会话已变化或已离线" }
@@ -897,7 +897,7 @@ class GameTask private constructor(
                     message = "上报失败：本批请求=$current/$total HTTP=$responseCode",
                     code = RpcOfflineRisk.extractCode(response),
                     raw = responseText,
-                    stopCurrentRound = responseCode in setOf(401, 403) || RpcOfflineRisk.isOfflineRisk(response),
+                    stopCurrentRound = responseCode in setOf(401, 403) || RpcOfflineRisk.isHardOfflineRisk(response),
                     writeStarted = true,
                     authenticationFailed = authenticationFailed,
                 )

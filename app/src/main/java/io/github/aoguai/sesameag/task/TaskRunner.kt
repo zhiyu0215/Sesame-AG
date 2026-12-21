@@ -9,6 +9,8 @@ import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
 import io.github.aoguai.sesameag.hook.ApplicationHook
 import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.CustomRpcScheduler
+import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleRegistry
+import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleState
 import io.github.aoguai.sesameag.model.BaseModel
 import io.github.aoguai.sesameag.model.CustomSettings
 import io.github.aoguai.sesameag.model.Model
@@ -26,6 +28,7 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
 import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.Notify.updateRunningTaskOrder
+import io.github.aoguai.sesameag.util.SessionWakeLock
 import io.github.aoguai.sesameag.util.TimeUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -86,6 +89,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
     ) = coroutineScope { // 使用 coroutineScope 创建子作用域
         val startTime = SystemClock.elapsedRealtime()
         var finishedNormally = false
+        // 每轮开始续一次存活锁：进程只要不被冻结，后台调度和执行期定时器才跑得起来。
+        SessionWakeLock.refresh()
         val activeSession = AccountSessionCoordinator.currentSession()
         runSessionOwnerUserId = activeSession?.userId
         runSessionEpoch = activeSession?.sessionEpoch ?: 0L
@@ -534,6 +539,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                     else -> "连续 ${idleMs}ms 无执行活动，超过 ${timeoutMs}ms"
                 }
                 val stage = task.executionStartupStage(job) ?: "未取得启动阶段"
+                // 原因必须留到执行摘要里：以前只写进这一行日志，摘要里只剩一个「中断」计数。
+                interruptReasons.putIfAbsent(taskId, "$reason（最后阶段：$stage）")
                 Log.record(TAG, "⏸ 中断任务: $taskId，原因: $reason，最后阶段：$stage")
                 return if (interrupted) TaskExecutionOutcome.CANCELLED else TaskExecutionOutcome.FAILED
             }
@@ -551,6 +558,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         } catch (e: Exception) {
             Log.printStackTrace(TAG, "任务执行异常: $taskId", e)
             TaskExecutionOutcome.FAILED
+        }
+    }
+
+    /** 中断原因：任务名 → 原因（含最后阶段），供执行摘要说明「为什么中断」。 */
+    private val interruptReasons = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 续接说明：任务名 → 续接时间/处理方，供执行摘要说明「什么时候继续」。 */
+    private val deferredNotes = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 续接说明：能查到已登记的续接计划就给出预计时间。 */
+    private fun describeDeferred(taskId: String): String {
+        val next = runCatching {
+            PersistentScheduleRegistry.list()
+                .filter {
+                    it.state == PersistentScheduleState.SCHEDULED &&
+                        it.name.contains(taskId, ignoreCase = true)
+                }
+                .minByOrNull { it.triggerAtMs }
+        }.getOrNull()
+        return if (next != null) {
+            "续接时间 ${TimeUtil.getTimeStr(next.triggerAtMs)}"
+        } else {
+            "已登记续接，到期动作由所属流程继续处理"
         }
     }
 
@@ -593,11 +623,15 @@ class CoroutineTaskRunner(allModels: List<Model>) {
             }
             TaskExecutionOutcome.CANCELLED -> {
                 cancelledCount.incrementAndGet()
-                Log.record(TAG, "⏸ 中断: $taskId ($timing)$reason")
+                val detail = message ?: interruptReasons[taskId] ?: "未记录原因"
+                interruptReasons[taskId] = detail
+                Log.record(TAG, "⏸ 中断: $taskId ($timing)，原因: $detail")
             }
             TaskExecutionOutcome.DEFERRED -> {
                 deferredCount.incrementAndGet()
-                Log.record(TAG, "⏳ 待续接: $taskId ($timing)")
+                val note = describeDeferred(taskId)
+                deferredNotes[taskId] = note
+                Log.record(TAG, "⏳ 待续接: $taskId ($timing)，$note")
             }
         }
     }
@@ -619,6 +653,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         skippedCount.set(0)
         cancelledCount.set(0)
         deferredCount.set(0)
+        interruptReasons.clear()
+        deferredNotes.clear()
         allTasksSucceeded.set(true)
         timedTaskCount.set(0)
         executionTimeMs.set(0L)
@@ -661,6 +697,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         Log.summary(TAG, "=== 执行统计 (并发模式) ===")
         Log.summary(TAG, "总耗时: ${totalTime}ms")
         Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
+        // 只给个数看不出发生了什么：把每个中断/续接任务的原因和时间一起打进摘要。
+        if (interruptReasons.isNotEmpty()) {
+            Log.summary(TAG, "中断详情: " + interruptReasons.entries.joinToString("；") { "${it.key}(${it.value})" })
+        }
+        if (deferredNotes.isNotEmpty()) {
+            Log.summary(TAG, "续接详情: " + deferredNotes.entries.joinToString("；") { "${it.key}(${it.value})" })
+        }
         if (count > 0) {
             val elapsed = executionTimeMs.get()
             Log.summary(TAG, "计时模块: $count | 执行累计: ${elapsed}ms | 平均耗时: %.0fms".format(elapsed.toDouble() / count))
