@@ -60,6 +60,7 @@ fun UpdateScreen(
 
     // 进页面就自动查一次，用户也可以手动重试。
     LaunchedEffect(Unit) {
+        vm.loadIgnoredVersion(context)
         if (!vm.checkedOnce) {
             vm.check()
         }
@@ -188,23 +189,47 @@ private fun ReleaseSection(
     }
 
     // 版本号一致时只展示更新日志，不提供下载入口：避免用户把同一个包又装一遍。
-    if (newer) {
-        DownloadOrInstallAction(release = release, vm = vm)
-
-        val apk = vm.downloadedApk
-        if (apk != null) {
+    // 被忽略的版本同样收起下载入口，但给一键恢复，避免用户点了忽略后再也找不到入口。
+    val ignored = vm.isIgnored(release)
+    when {
+        !newer -> {
             Text(
-                text = "安装包已下载：${apk.name}",
+                text = "无需下载，当前版本已是仓库里最新的构建。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    } else {
-        Text(
-            text = "无需下载，当前版本已是仓库里最新的构建。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+
+        ignored -> {
+            Text(
+                text = "已忽略版本 ${release.version}，有新版本时会重新提醒。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = { vm.restoreIgnoredVersion(context) }) {
+                Text("取消忽略")
+            }
+        }
+
+        else -> {
+            DownloadOrInstallAction(release = release, vm = vm)
+
+            val apk = vm.downloadedApk
+            if (apk != null) {
+                Text(
+                    text = "安装包已下载：${apk.name}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            // 下载中不给「忽略」，否则按钮一按就把正在下载的任务藏起来，用户会以为卡住了。
+            if (!vm.isDownloading) {
+                TextButton(onClick = { vm.ignoreCurrentVersion(context) }) {
+                    Text("忽略此版本")
+                }
+            }
+        }
     }
 
     OutlinedButton(

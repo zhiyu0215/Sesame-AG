@@ -42,6 +42,10 @@ object RpcDailyCircuit {
     private fun flag(method: String): String = StatusFlags.FLAG_RPC_DAILY_RISK_STOP_PREFIX + method
 
     fun isBlockedToday(userId: String?, method: String?): Boolean = StoreAccess.transaction {
+        // 自动跳过开关打开时，历史上打上的「今日停止」标识一律失效：
+        // 否则旧版本/旧一轮留下的标识会让这个 RPC 一整天拿不到真实响应，
+        // 任务层只会看到风控跳过，表现为「什么都没做、也不报错」。
+        if (RpcOfflineRisk.isAutoSkipEnabled()) return@transaction false
         if (userId.isNullOrBlank() || userId != UserMap.currentUid || method.isNullOrBlank()) return@transaction false
         runCatching {
             Status.load(userId, false)

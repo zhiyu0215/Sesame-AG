@@ -99,6 +99,43 @@ object AppUpdateRepository {
 
     private const val USER_AGENT = "SesameAG-Updater"
 
+    /**
+     * 「忽略此版本」只记版本号：装上新版本后这个值自然不再匹配，不需要额外清理。
+     *
+     * 存在应用私有的 SharedPreferences 里而不是 BaseModel 的配置里——它只影响本页提示，
+     * 不该被配置同步/账号切换带走。
+     */
+    private const val IGNORE_PREFS = "update_prefs"
+    private const val KEY_IGNORED_VERSION = "ignored_version"
+
+    @JvmStatic
+    fun ignoredVersion(context: Context): String =
+        context.getSharedPreferences(IGNORE_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_IGNORED_VERSION, "")
+            .orEmpty()
+            .trim()
+
+    @JvmStatic
+    fun ignoreVersion(
+        context: Context,
+        version: String,
+    ) {
+        val normalized = version.trim()
+        if (normalized.isEmpty()) return
+        context.getSharedPreferences(IGNORE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_IGNORED_VERSION, normalized)
+            .apply()
+    }
+
+    @JvmStatic
+    fun clearIgnoredVersion(context: Context) {
+        context.getSharedPreferences(IGNORE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_IGNORED_VERSION)
+            .apply()
+    }
+
     private const val LATEST_RELEASE_URL =
         "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
 

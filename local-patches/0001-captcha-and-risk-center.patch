@@ -73,10 +73,10 @@ index a629d873..20e9ec1d 100644
          <activity
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/data/AppUpdateRepository.kt b/app/src/main/java/io/github/aoguai/sesameag/data/AppUpdateRepository.kt
 new file mode 100644
-index 00000000..6f09b913
+index 00000000..db20ede7
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/data/AppUpdateRepository.kt
-@@ -0,0 +1,393 @@
+@@ -0,0 +1,430 @@
 +package io.github.aoguai.sesameag.data
 +
 +import android.content.Context
@@ -177,6 +177,43 @@ index 00000000..6f09b913
 +    private const val REPO = "Sesame-AG"
 +
 +    private const val USER_AGENT = "SesameAG-Updater"
++
++    /**
++     * 「忽略此版本」只记版本号：装上新版本后这个值自然不再匹配，不需要额外清理。
++     *
++     * 存在应用私有的 SharedPreferences 里而不是 BaseModel 的配置里——它只影响本页提示，
++     * 不该被配置同步/账号切换带走。
++     */
++    private const val IGNORE_PREFS = "update_prefs"
++    private const val KEY_IGNORED_VERSION = "ignored_version"
++
++    @JvmStatic
++    fun ignoredVersion(context: Context): String =
++        context.getSharedPreferences(IGNORE_PREFS, Context.MODE_PRIVATE)
++            .getString(KEY_IGNORED_VERSION, "")
++            .orEmpty()
++            .trim()
++
++    @JvmStatic
++    fun ignoreVersion(
++        context: Context,
++        version: String,
++    ) {
++        val normalized = version.trim()
++        if (normalized.isEmpty()) return
++        context.getSharedPreferences(IGNORE_PREFS, Context.MODE_PRIVATE)
++            .edit()
++            .putString(KEY_IGNORED_VERSION, normalized)
++            .apply()
++    }
++
++    @JvmStatic
++    fun clearIgnoredVersion(context: Context) {
++        context.getSharedPreferences(IGNORE_PREFS, Context.MODE_PRIVATE)
++            .edit()
++            .remove(KEY_IGNORED_VERSION)
++            .apply()
++    }
 +
 +    private const val LATEST_RELEASE_URL =
 +        "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
@@ -7153,7 +7190,7 @@ index f919cf59..78d648a9 100644
                  }
  
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt
-index f434e66b..b30bbb05 100644
+index f434e66b..a2e9eba6 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/RpcDailyCircuit.kt
 @@ -6,6 +6,7 @@ import io.github.aoguai.sesameag.storage.StoreAccess
@@ -7178,7 +7215,18 @@ index f434e66b..b30bbb05 100644
  
      internal fun captureIdentity(): AccountSessionIdentity = TaskExecutionReport.current()?.identity ?: AccountSessionIdentity(
          UserMap.currentUid?.trim().orEmpty(),
-@@ -46,6 +50,8 @@ object RpcDailyCircuit {
+@@ -38,6 +42,10 @@ object RpcDailyCircuit {
+     private fun flag(method: String): String = StatusFlags.FLAG_RPC_DAILY_RISK_STOP_PREFIX + method
+ 
+     fun isBlockedToday(userId: String?, method: String?): Boolean = StoreAccess.transaction {
++        // 自动跳过开关打开时，历史上打上的「今日停止」标识一律失效：
++        // 否则旧版本/旧一轮留下的标识会让这个 RPC 一整天拿不到真实响应，
++        // 任务层只会看到风控跳过，表现为「什么都没做、也不报错」。
++        if (RpcOfflineRisk.isAutoSkipEnabled()) return@transaction false
+         if (userId.isNullOrBlank() || userId != UserMap.currentUid || method.isNullOrBlank()) return@transaction false
+         runCatching {
+             Status.load(userId, false)
+@@ -46,6 +54,8 @@ object RpcDailyCircuit {
      }
  
      internal fun markBlockedToday(identity: AccountSessionIdentity, method: String?) = StoreAccess.transaction {
@@ -7188,10 +7236,18 @@ index f434e66b..b30bbb05 100644
          val userId = identity.userId
          runCatching {
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt
-index a88cf660..d29d0047 100644
+index a88cf660..dada648a 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt
-@@ -169,7 +169,7 @@ class AriverRpcBridge : RpcBridge {
+@@ -14,6 +14,7 @@ import io.github.aoguai.sesameag.util.Log
+ import io.github.aoguai.sesameag.util.Notify
+ import io.github.aoguai.sesameag.util.RandomUtil
+ import io.github.aoguai.sesameag.util.RpcOfflineRisk
++import io.github.aoguai.sesameag.util.RiskReport
+ import io.github.aoguai.sesameag.util.TimeUtil
+ import io.github.aoguai.sesameag.util.WorkflowRootGuard
+ import kotlinx.coroutines.CancellationException
+@@ -169,7 +170,7 @@ class AriverRpcBridge : RpcBridge {
      private fun isAuthLikeError(
          errorCode: String,
          errorMessage: String,
@@ -7200,6 +7256,78 @@ index a88cf660..d29d0047 100644
  
      private fun isRetryableRpcError(
          errorCode: String,
+@@ -213,12 +214,28 @@ class AriverRpcBridge : RpcBridge {
+         reason: String,
+         offlineDetail: String = reason,
+         count: Int,
++        code: String = "",
++        message: String = "",
++        skipNote: String = "命中风控，跳过该任务并继续下一条",
+     ): RpcEntity? {
+         maxErrorCount.set(0)
++        val autoSkip = RpcOfflineRisk.isAutoSkipEnabled()
+         val wasOffline = io.github.aoguai.sesameag.hook.ApplicationHookConstants.offline
+         val cooldownMs = offlineCooldownMs()
+-        // 常驻标题与离线告警统一由 enterOffline 单点驱动，此处不再重复设置/发送
+-        if (!wasOffline) {
++        if (autoSkip) {
++            // 这里是历史上唯一绕过 RpcOfflineRisk 开关的入口：登录超时（error 2000）与
++            // 「访问受限」会直接进离线，而进离线第一件事就是 stopTask + stopAllTask，
++            // 通知栏因此显示「已暂停（风控/验证）」，整轮任务被打断。
++            // 自动跳过模式下只记一条风控中心日志，返回 null 让调用方把当前这一条当失败跳过。
++            RiskReport.report(
++                result = RiskReport.Result.SKIP_TASK,
++                rpc = methodName,
++                code = code,
++                message = message.ifBlank { reason },
++                note = skipNote,
++            )
++        } else if (!wasOffline) {
++            // 常驻标题与离线告警统一由 enterOffline 单点驱动，此处不再重复设置/发送
+             io.github.aoguai.sesameag.hook.ApplicationHookConstants.enterOffline(
+                 cooldownMs,
+                 "auth_like",
+@@ -229,7 +246,9 @@ class AriverRpcBridge : RpcBridge {
+         val shouldTryRelogin =
+             BaseModel.timeoutRestart.value == true &&
+                 shouldNotifyNow(lastReloginAtMs, reloginIntervalMs)
+-        if (!wasOffline && shouldTryRelogin) {
++        // 自动跳过模式不再进离线，重新登录是唯一能把失效会话救回来的动作，必须保留；
++        // 否则后面每个任务都会顶着一模一样的登录超时白白跑一遍。
++        if ((autoSkip || !wasOffline) && shouldTryRelogin) {
+             Log.record(TAG, "尝试重新登录")
+             io.github.aoguai.sesameag.hook.ApplicationHookUtils
+                 .reLoginByBroadcast()
+@@ -615,6 +634,9 @@ class AriverRpcBridge : RpcBridge {
+                         handleAuthLikeError(
+                             rpcEntity, requestMethod, "硬阻塞: $code/$message",
+                             buildOfflineDetail(requestMethod, code, message, "访问受限"), count,
++                            code = code,
++                            message = message,
++                            skipNote = "账号访问受限，跳过该任务并继续下一条",
+                         )
+                         // 保留本次真实响应，不依赖随后 I07 包装中的全局历史来源。
+                         return rpcEntity
+@@ -667,6 +689,9 @@ class AriverRpcBridge : RpcBridge {
+                                 reason = "访问受限: $errorCode/$errorMessage",
+                                 offlineDetail = buildOfflineDetail(methodName, errorCode, errorMessage, "访问受限"),
+                                 count = count,
++                                code = errorCode,
++                                message = errorMessage,
++                                skipNote = "账号访问受限，跳过该任务并继续下一条",
+                             )
+                         }
+ 
+@@ -676,6 +701,9 @@ class AriverRpcBridge : RpcBridge {
+                                 methodName = methodName,
+                                 reason = "登录超时: $errorCode/$errorMessage",
+                                 count = count,
++                                code = errorCode,
++                                message = errorMessage,
++                                skipNote = "登录态失效，跳过该任务并继续下一条",
+                             )
+                         }
+ 
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt b/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
 index 070f2fe7..1b7c4a39 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
@@ -8159,10 +8287,10 @@ index 00000000..a1ce7dbb
 +    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(millis))
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt
 new file mode 100644
-index 00000000..13a82e7e
+index 00000000..af12a80d
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,387 @@
 +package io.github.aoguai.sesameag.ui.screen
 +
 +import android.widget.Toast
@@ -8225,6 +8353,7 @@ index 00000000..13a82e7e
 +
 +    // 进页面就自动查一次，用户也可以手动重试。
 +    LaunchedEffect(Unit) {
++        vm.loadIgnoredVersion(context)
 +        if (!vm.checkedOnce) {
 +            vm.check()
 +        }
@@ -8353,23 +8482,47 @@ index 00000000..13a82e7e
 +    }
 +
 +    // 版本号一致时只展示更新日志，不提供下载入口：避免用户把同一个包又装一遍。
-+    if (newer) {
-+        DownloadOrInstallAction(release = release, vm = vm)
-+
-+        val apk = vm.downloadedApk
-+        if (apk != null) {
++    // 被忽略的版本同样收起下载入口，但给一键恢复，避免用户点了忽略后再也找不到入口。
++    val ignored = vm.isIgnored(release)
++    when {
++        !newer -> {
 +            Text(
-+                text = "安装包已下载：${apk.name}",
++                text = "无需下载，当前版本已是仓库里最新的构建。",
 +                style = MaterialTheme.typography.bodySmall,
 +                color = MaterialTheme.colorScheme.onSurfaceVariant,
 +            )
 +        }
-+    } else {
-+        Text(
-+            text = "无需下载，当前版本已是仓库里最新的构建。",
-+            style = MaterialTheme.typography.bodySmall,
-+            color = MaterialTheme.colorScheme.onSurfaceVariant,
-+        )
++
++        ignored -> {
++            Text(
++                text = "已忽略版本 ${release.version}，有新版本时会重新提醒。",
++                style = MaterialTheme.typography.bodySmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++            )
++            OutlinedButton(onClick = { vm.restoreIgnoredVersion(context) }) {
++                Text("取消忽略")
++            }
++        }
++
++        else -> {
++            DownloadOrInstallAction(release = release, vm = vm)
++
++            val apk = vm.downloadedApk
++            if (apk != null) {
++                Text(
++                    text = "安装包已下载：${apk.name}",
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                )
++            }
++
++            // 下载中不给「忽略」，否则按钮一按就把正在下载的任务藏起来，用户会以为卡住了。
++            if (!vm.isDownloading) {
++                TextButton(onClick = { vm.ignoreCurrentVersion(context) }) {
++                    Text("忽略此版本")
++                }
++            }
++        }
 +    }
 +
 +    OutlinedButton(
@@ -8595,10 +8748,10 @@ index 40933fd0..fd8c1eb7 100644
                  title = "版本 ${BuildConfig.VERSION_NAME}",
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/viewmodel/UpdateViewModel.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/viewmodel/UpdateViewModel.kt
 new file mode 100644
-index 00000000..a7887f75
+index 00000000..08f3f712
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/ui/viewmodel/UpdateViewModel.kt
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,144 @@
 +package io.github.aoguai.sesameag.ui.viewmodel
 +
 +import android.content.Context
@@ -8610,6 +8763,7 @@ index 00000000..a7887f75
 +import io.github.aoguai.sesameag.data.AppRelease
 +import io.github.aoguai.sesameag.data.AppUpdateRepository
 +import io.github.aoguai.sesameag.util.Log
++import io.github.aoguai.sesameag.util.VersionComparator
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.Job
 +import kotlinx.coroutines.launch
@@ -8641,6 +8795,31 @@ index 00000000..a7887f75
 +        private set
 +    var downloadError by mutableStateOf<String?>(null)
 +        private set
++
++    /** 用户点过「忽略此版本」时记住的版本号；为空表示没有忽略任何版本。 */
++    var ignoredVersion by mutableStateOf("")
++        private set
++
++    /** 当前 Release 是否已被用户忽略。 */
++    fun isIgnored(release: AppRelease): Boolean =
++        release.version.isNotBlank() &&
++            ignoredVersion.isNotBlank() &&
++            VersionComparator.compare(release.version, ignoredVersion) == 0
++
++    fun loadIgnoredVersion(context: Context) {
++        ignoredVersion = AppUpdateRepository.ignoredVersion(context)
++    }
++
++    fun ignoreCurrentVersion(context: Context) {
++        val version = release?.version ?: return
++        AppUpdateRepository.ignoreVersion(context, version)
++        ignoredVersion = version.trim()
++    }
++
++    fun restoreIgnoredVersion(context: Context) {
++        AppUpdateRepository.clearIgnoredVersion(context)
++        ignoredVersion = ""
++    }
 +
 +    private var downloadJob: Job? = null
 +

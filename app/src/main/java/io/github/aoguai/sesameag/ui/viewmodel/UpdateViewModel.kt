@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.aoguai.sesameag.data.AppRelease
 import io.github.aoguai.sesameag.data.AppUpdateRepository
 import io.github.aoguai.sesameag.util.Log
+import io.github.aoguai.sesameag.util.VersionComparator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -40,6 +41,31 @@ class UpdateViewModel : ViewModel() {
         private set
     var downloadError by mutableStateOf<String?>(null)
         private set
+
+    /** 用户点过「忽略此版本」时记住的版本号；为空表示没有忽略任何版本。 */
+    var ignoredVersion by mutableStateOf("")
+        private set
+
+    /** 当前 Release 是否已被用户忽略。 */
+    fun isIgnored(release: AppRelease): Boolean =
+        release.version.isNotBlank() &&
+            ignoredVersion.isNotBlank() &&
+            VersionComparator.compare(release.version, ignoredVersion) == 0
+
+    fun loadIgnoredVersion(context: Context) {
+        ignoredVersion = AppUpdateRepository.ignoredVersion(context)
+    }
+
+    fun ignoreCurrentVersion(context: Context) {
+        val version = release?.version ?: return
+        AppUpdateRepository.ignoreVersion(context, version)
+        ignoredVersion = version.trim()
+    }
+
+    fun restoreIgnoredVersion(context: Context) {
+        AppUpdateRepository.clearIgnoredVersion(context)
+        ignoredVersion = ""
+    }
 
     private var downloadJob: Job? = null
 

@@ -14,6 +14,7 @@ import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.Notify
 import io.github.aoguai.sesameag.util.RandomUtil
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
+import io.github.aoguai.sesameag.util.RiskReport
 import io.github.aoguai.sesameag.util.TimeUtil
 import io.github.aoguai.sesameag.util.WorkflowRootGuard
 import kotlinx.coroutines.CancellationException
@@ -213,12 +214,28 @@ class AriverRpcBridge : RpcBridge {
         reason: String,
         offlineDetail: String = reason,
         count: Int,
+        code: String = "",
+        message: String = "",
+        skipNote: String = "命中风控，跳过该任务并继续下一条",
     ): RpcEntity? {
         maxErrorCount.set(0)
+        val autoSkip = RpcOfflineRisk.isAutoSkipEnabled()
         val wasOffline = io.github.aoguai.sesameag.hook.ApplicationHookConstants.offline
         val cooldownMs = offlineCooldownMs()
-        // 常驻标题与离线告警统一由 enterOffline 单点驱动，此处不再重复设置/发送
-        if (!wasOffline) {
+        if (autoSkip) {
+            // 这里是历史上唯一绕过 RpcOfflineRisk 开关的入口：登录超时（error 2000）与
+            // 「访问受限」会直接进离线，而进离线第一件事就是 stopTask + stopAllTask，
+            // 通知栏因此显示「已暂停（风控/验证）」，整轮任务被打断。
+            // 自动跳过模式下只记一条风控中心日志，返回 null 让调用方把当前这一条当失败跳过。
+            RiskReport.report(
+                result = RiskReport.Result.SKIP_TASK,
+                rpc = methodName,
+                code = code,
+                message = message.ifBlank { reason },
+                note = skipNote,
+            )
+        } else if (!wasOffline) {
+            // 常驻标题与离线告警统一由 enterOffline 单点驱动，此处不再重复设置/发送
             io.github.aoguai.sesameag.hook.ApplicationHookConstants.enterOffline(
                 cooldownMs,
                 "auth_like",
@@ -229,7 +246,9 @@ class AriverRpcBridge : RpcBridge {
         val shouldTryRelogin =
             BaseModel.timeoutRestart.value == true &&
                 shouldNotifyNow(lastReloginAtMs, reloginIntervalMs)
-        if (!wasOffline && shouldTryRelogin) {
+        // 自动跳过模式不再进离线，重新登录是唯一能把失效会话救回来的动作，必须保留；
+        // 否则后面每个任务都会顶着一模一样的登录超时白白跑一遍。
+        if ((autoSkip || !wasOffline) && shouldTryRelogin) {
             Log.record(TAG, "尝试重新登录")
             io.github.aoguai.sesameag.hook.ApplicationHookUtils
                 .reLoginByBroadcast()
@@ -615,6 +634,9 @@ class AriverRpcBridge : RpcBridge {
                         handleAuthLikeError(
                             rpcEntity, requestMethod, "硬阻塞: $code/$message",
                             buildOfflineDetail(requestMethod, code, message, "访问受限"), count,
+                            code = code,
+                            message = message,
+                            skipNote = "账号访问受限，跳过该任务并继续下一条",
                         )
                         // 保留本次真实响应，不依赖随后 I07 包装中的全局历史来源。
                         return rpcEntity
@@ -667,6 +689,9 @@ class AriverRpcBridge : RpcBridge {
                                 reason = "访问受限: $errorCode/$errorMessage",
                                 offlineDetail = buildOfflineDetail(methodName, errorCode, errorMessage, "访问受限"),
                                 count = count,
+                                code = errorCode,
+                                message = errorMessage,
+                                skipNote = "账号访问受限，跳过该任务并继续下一条",
                             )
                         }
 
@@ -676,6 +701,9 @@ class AriverRpcBridge : RpcBridge {
                                 methodName = methodName,
                                 reason = "登录超时: $errorCode/$errorMessage",
                                 count = count,
+                                code = errorCode,
+                                message = errorMessage,
+                                skipNote = "登录态失效，跳过该任务并继续下一条",
                             )
                         }
 
