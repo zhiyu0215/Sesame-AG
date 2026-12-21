@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -51,6 +52,7 @@ fun MoreContent(
     onOpenManualTasks: () -> Unit,
     onOpenRpcDebug: () -> Unit,
     onOpenExtendTools: () -> Unit,
+    onOpenAppUpdate: () -> Unit,
     onClearModuleData: () -> Unit,
     onExportStorageBackup: () -> Unit,
     onRestoreStorageBackup: () -> Unit,
@@ -176,6 +178,15 @@ fun MoreContent(
                 title = "版本 ${BuildConfig.VERSION_NAME}",
                 subtitle = "构建 ${BuildConfig.BUILD_DATE} ${BuildConfig.BUILD_TIME}",
                 icon = Icons.Outlined.Info,
+            )
+        }
+        item {
+            // 应用更新：进页面后自动查最新 Release，可下载并直接安装
+            SettingsItem(
+                title = "应用更新",
+                subtitle = "检查最新版本、查看更新日志、下载并安装",
+                icon = Icons.Outlined.SystemUpdate,
+                onClick = onOpenAppUpdate,
             )
         }
 

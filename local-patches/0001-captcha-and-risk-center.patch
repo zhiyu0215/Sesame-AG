@@ -10,6 +10,303 @@ index b50b34a0..d67b48d6 100644
              isShrinkResources = false
              isMinifyEnabled = false
              proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index a629d873..20e9ec1d 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -7,6 +7,7 @@
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
++    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+     <!-- applist -->
+@@ -34,7 +35,22 @@
+         android:roundIcon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
+         android:supportsRtl="true"
+-        android:theme="@style/AppTheme">
++         android:theme="@style/AppTheme">
++
++        <!--
++          应用更新下载的 APK 需要交给系统安装器：Android 7 起禁止 file:// 直传，
++          统一通过 FileProvider 以 content:// 暴露，配合 REQUEST_INSTALL_PACKAGES 使用。
++          路径白名单见 res/xml/update_file_paths.xml，必须与下载目录保持一致。
++        -->
++        <provider
++            android:name="androidx.core.content.FileProvider"
++            android:authorities="${applicationId}.fileprovider"
++            android:exported="false"
++            android:grantUriPermissions="true">
++            <meta-data
++                android:name="android.support.FILE_PROVIDER_PATHS"
++                android:resource="@xml/update_file_paths" />
++        </provider>
+ 
+         <!-- 主 Activity 由 launcher alias 或 LSPosed Manager 的设置页入口打开。 -->
+         <activity
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/data/AppUpdateRepository.kt b/app/src/main/java/io/github/aoguai/sesameag/data/AppUpdateRepository.kt
+new file mode 100644
+index 00000000..37aa2260
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/data/AppUpdateRepository.kt
+@@ -0,0 +1,237 @@
++package io.github.aoguai.sesameag.data
++
++import android.content.Context
++import com.fasterxml.jackson.databind.JsonNode
++import com.fasterxml.jackson.databind.ObjectMapper
++import io.github.aoguai.sesameag.BuildConfig
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import java.io.File
++import java.io.IOException
++import java.util.concurrent.TimeUnit
++
++/**
++ * 一条可用的 Release 信息。
++ *
++ * CI 发布规则（见 `.github/workflows/upstream-build.yml`）：
++ * - tag：`v<版本号>-<构建日期>-<构建时刻>`，例如 `v1.9.0-2025-12-21-1133`
++ * - 资产：单个 APK，名字形如 `SesameAG-1.9.0-2025-12-21-1133.apk`
++ *
++ * 因此「哪个更新」按 tag 里的日期+时刻判断，而不是版本号：同一版本号一天可能发多次包。
++ */
++data class AppRelease(
++    val tag: String,
++    val title: String,
++    val notes: String,
++    val publishedAt: String,
++    val pageUrl: String,
++    val version: String,
++    val buildDate: String,
++    val buildTime: String,
++    val assetName: String,
++    val assetSize: Long,
++    val downloadUrl: String,
++) {
++    /** 构建时刻，形如 `202512211133`，用于与当前安装版本比较大小。 */
++    val buildStamp: String
++        get() = buildDate.replace("-", "") + buildTime.replace(":", "")
++
++    /** 当前安装包的构建时刻，取自 BuildConfig。 */
++    private val currentBuildStamp: String
++        get() = BuildConfig.BUILD_DATE.replace("-", "") +
++            BuildConfig.BUILD_TIME.replace(":", "").take(4)
++
++    /** 版本号不同（tag 解析不出构建时刻时的兜底判断）。 */
++    private val versionDiffers: Boolean
++        get() = version.isNotBlank() && version != BuildConfig.VERSION_NAME
++
++    /**
++     * 是否比当前安装的版本更新。
++     *
++     * 正常情况下比较构建时刻；如果 tag 不是 CI 规范格式（手工打的 Release），
++     * 退化为「版本号不同即认为有新版本」，宁可让用户看到入口也不要漏掉更新。
++     */
++    fun isNewerThanCurrent(): Boolean {
++        if (buildDate.isBlank() || buildTime.isBlank()) {
++            return versionDiffers || tag.removePrefix("v") != BuildConfig.VERSION_NAME
++        }
++        return buildStamp > currentBuildStamp
++    }
++
++    /** 更新日志：CI 里的 `本次更新重点`，去掉首尾空白。 */
++    val displayNotes: String
++        get() = notes.trim().ifBlank { "本次发布没有附带更新日志。" }
++
++    /** 发布时间的展示形式：`2025-12-21 11:33`。 */
++    val displayPublishedAt: String
++        get() = publishedAt.take(16).replace('T', ' ').ifBlank { "未知时间" }
++}
++
++/**
++ * 从 GitHub 取本仓库最新 Release，并负责把 APK 下载到本地。
++ *
++ * 只读公开 API，不需要 token；未登录时每小时 60 次的额度对「手动点更新」完全够用。
++ */
++object AppUpdateRepository {
++    /** 本项目仓库（fork），发布都发生在这里。 */
++    private const val OWNER = "zhiyu0215"
++    private const val REPO = "Sesame-AG"
++
++    private const val USER_AGENT = "SesameAG-Updater"
++
++    private const val LATEST_RELEASE_URL =
++        "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
++
++    /** tag 规范格式：v1.9.0-2025-12-21-1133。 */
++    private val tagPattern = Regex("""^v?(.+?)-(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})$""")
++
++    private val client: OkHttpClient by lazy {
++        OkHttpClient.Builder()
++            .connectTimeout(15, TimeUnit.SECONDS)
++            // 下载走同一个客户端：读取超时给足，避免大包在中途被判定超时。
++            .readTimeout(60, TimeUnit.SECONDS)
++            .retryOnConnectionFailure(true)
++            .build()
++    }
++
++    private val mapper = ObjectMapper()
++
++    /**
++     * 查询最新 Release。**阻塞调用**，必须在 IO 线程执行。
++     *
++     * @throws IOException 网络失败、HTTP 非 2xx、或该 Release 没有附带 APK。
++     */
++    fun fetchLatestRelease(): AppRelease {
++        val request = Request.Builder()
++            .url(LATEST_RELEASE_URL)
++            .header("Accept", "application/vnd.github+json")
++            .header("User-Agent", USER_AGENT)
++            .build()
++
++        client.newCall(request).execute().use { response ->
++            val body = response.body?.string().orEmpty()
++            if (!response.isSuccessful) {
++                throw IOException(
++                    when (response.code) {
++                        403 -> "查询更新失败：请求过于频繁，请稍后再试"
++                        404 -> "查询更新失败：仓库还没有发布过 Release"
++                        else -> "查询更新失败：HTTP ${response.code}"
++                    },
++                )
++            }
++            val root = runCatching { mapper.readTree(body) }.getOrNull()
++                ?: throw IOException("查询更新失败：返回内容无法解析")
++            return parseRelease(root)
++        }
++    }
++
++    private fun parseRelease(root: JsonNode): AppRelease {
++        val tag = root.path("tag_name").asText("")
++        val notes = root.path("body").asText("")
++        val publishedAt = root.path("published_at").asText("")
++        val pageUrl = root.path("html_url").asText("")
++        val title = root.path("name").asText("").ifBlank { tag }
++
++        // 资产名里可能带 universal 等不同架构后缀，这里只要 APK，优先 universal 单包。
++        val apkAssets = root.path("assets").filter { it.path("name").asText("").endsWith(".apk", true) }
++        val asset = apkAssets.firstOrNull { it.path("name").asText("").contains("universal", true) }
++            ?: apkAssets.firstOrNull()
++            ?: throw IOException("最新版本没有附带 APK 文件")
++
++        val assetName = asset.path("name").asText("")
++        val downloadUrl = asset.path("browser_download_url").asText("")
++        if (downloadUrl.isBlank()) {
++            throw IOException("最新版本没有可用的下载地址")
++        }
++
++        val matched = tagPattern.matchEntire(tag)
++        val version = matched?.groupValues?.get(1)?.takeIf { it.isNotBlank() } ?: tag.removePrefix("v")
++        val buildDate = matched?.groupValues?.get(2).orEmpty()
++        val buildTime = matched?.let { "${it.groupValues[3]}:${it.groupValues[4]}" }.orEmpty()
++
++        return AppRelease(
++            tag = tag,
++            title = title,
++            notes = notes,
++            publishedAt = publishedAt,
++            pageUrl = pageUrl,
++            version = version,
++            buildDate = buildDate,
++            buildTime = buildTime,
++            assetName = assetName,
++            assetSize = asset.path("size").asLong(0L),
++            downloadUrl = downloadUrl,
++        )
++    }
++
++    /**
++     * 安装包下载目录：优先外部私有目录，回退内部 cache。
++     * 这两个路径必须与 res/xml/update_file_paths.xml 的白名单一致，否则 FileProvider 取不到 Uri。
++     */
++    fun downloadDir(context: Context): File {
++        val base = context.getExternalFilesDir(null) ?: context.cacheDir
++        return File(base, "updates").apply { mkdirs() }
++    }
++
++    /** 清掉上一次的安装包残留，避免多份 APK 占空间。 */
++    fun cleanupDownloads(dir: File, keepName: String) {
++        dir.listFiles()?.forEach { file ->
++            if (file.name != keepName) {
++                runCatching { file.delete() }
++            }
++        }
++    }
++
++    /**
++     * 下载 APK 到 [target]。**阻塞调用**，必须在 IO 线程执行。
++     *
++     * 先写 `.part` 临时文件，成功后再改名，避免中途失败留下一个能被点「安装」的半截 APK。
++     *
++     * @param onProgress 已下载字节数、总字节数（总长度未知时为 0）。
++     */
++    fun download(
++        release: AppRelease,
++        target: File,
++        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
++    ): File {
++        target.parentFile?.mkdirs()
++        val part = File(target.parentFile, "${target.name}.part")
++
++        val request = Request.Builder()
++            .url(release.downloadUrl)
++            .header("User-Agent", USER_AGENT)
++            .build()
++
++        client.newCall(request).execute().use { response ->
++            if (!response.isSuccessful) {
++                throw IOException("下载失败：HTTP ${response.code}")
++            }
++            val body = response.body ?: throw IOException("下载失败：响应内容为空")
++            val total = body.contentLength().takeIf { it > 0 } ?: release.assetSize
++
++            body.byteStream().use { input ->
++                part.outputStream().use { output ->
++                    val buffer = ByteArray(64 * 1024)
++                    var read = 0L
++                    while (true) {
++                        val size = input.read(buffer)
++                        if (size < 0) break
++                        output.write(buffer, 0, size)
++                        read += size
++                        onProgress(read, total)
++                    }
++                    output.flush()
++                }
++            }
++        }
++
++        if (target.exists() && !target.delete()) {
++            throw IOException("下载失败：无法覆盖旧的安装包")
++        }
++        if (!part.renameTo(target)) {
++            part.copyTo(target, overwrite = true)
++            part.delete()
++        }
++        return target
++    }
++}
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/data/General.kt b/app/src/main/java/io/github/aoguai/sesameag/data/General.kt
+index 55f30368..e80d873c 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/data/General.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/data/General.kt
+@@ -34,6 +34,12 @@ object General {
+     const val MODULE_PACKAGE_NAME: String = "io.github.aoguai.sesameag"
+     const val MODULE_PACKAGE_UI_ICON : String = "$MODULE_PACKAGE_NAME.ui.MainActivityAlias"
+ 
+-    const val PROJECT_HOMEPAGE_URL: String = "https://github.com/Sesame-AG/Sesame-AG"
++    /**
++     * 本仓库（fork）主页地址。
++     *
++     * 指向本构建对应的仓库，而不是上游 `Sesame-AG/Sesame-AG`：发布、更新日志和 APK 都在这里，
++     * 更多页面底部的 GitHub 入口与「应用更新」页都基于这个仓库。
++     */
++    const val PROJECT_HOMEPAGE_URL: String = "https://github.com/zhiyu0215/Sesame-AG"
+ }
+ 
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
 index 808bd13f..ca659dc9 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/ApplicationHook.kt
@@ -6995,6 +7292,648 @@ index b2d7e7b3..10c057c6 100644
          val message =
              buildString {
                  append(adapter.flowName)
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/navigation/AppRoute.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/navigation/AppRoute.kt
+index f9606665..531ee096 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/ui/navigation/AppRoute.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/ui/navigation/AppRoute.kt
+@@ -35,6 +35,10 @@ sealed interface AppRoute : NavKey {
+     @Serializable
+     data object ExtendTools : AppRoute
+ 
++    /** 应用更新：显示最新 Release 的 APK 与更新日志，支持下载进度和直接安装。 */
++    @Serializable
++    data object AppUpdate : AppRoute
++
+     @Serializable
+     data class LogDetails(val source: LogSource) : AppRoute
+ }
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/MainScreen.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/MainScreen.kt
+index 492a1409..e405e180 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/MainScreen.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/MainScreen.kt
+@@ -251,6 +251,7 @@ fun MainScreen(
+                 onOpenManualTasks = { navigate(AppRoute.ManualTasks) },
+                 onOpenRpcDebug = { navigate(AppRoute.RpcDebug) },
+                 onOpenExtendTools = { navigate(AppRoute.ExtendTools) },
++                onOpenAppUpdate = { navigate(AppRoute.AppUpdate) },
+                 onClearModuleData = {
+                     interceptedEvent(MainActivity.MainUiEvent.ClearConfig)
+                 },
+@@ -296,6 +297,9 @@ fun MainScreen(
+                 },
+             )
+         }
++        entry<AppRoute.AppUpdate> {
++            UpdateScreen(onBack = { currentStack.removeLastOrNull() })
++        }
+         entry<AppRoute.ExtendTools> {
+             ExtendScreen(
+                 onBackClick = { currentStack.removeLastOrNull() },
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt
+new file mode 100644
+index 00000000..01c71807
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/UpdateScreen.kt
+@@ -0,0 +1,351 @@
++package io.github.aoguai.sesameag.ui.screen
++
++import android.widget.Toast
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.automirrored.outlined.ArrowBack
++import androidx.compose.material.icons.outlined.Download
++import androidx.compose.material.icons.outlined.OpenInNew
++import androidx.compose.material3.Button
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.LinearProgressIndicator
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.Scaffold
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.material3.TopAppBar
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import androidx.lifecycle.viewmodel.compose.viewModel
++import io.github.aoguai.sesameag.BuildConfig
++import io.github.aoguai.sesameag.data.AppRelease
++import io.github.aoguai.sesameag.ui.viewmodel.UpdateViewModel
++import io.github.aoguai.sesameag.util.ApkInstaller
++import java.util.Locale
++
++/**
++ * 应用更新页：展示最新 Release 的版本与更新日志，并在本页完成下载与安装。
++ *
++ * 状态机（都在 [UpdateViewModel] 里）：
++ * 检查中 → 有更新 / 已是最新 → 下载中（进度条）→ 已下载（按钮变「点击安装」）→ 交给系统安装器。
++ */
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++fun UpdateScreen(
++    onBack: () -> Unit,
++    vm: UpdateViewModel = viewModel(),
++) {
++    val context = LocalContext.current
++
++    // 进页面就自动查一次，用户也可以手动重试。
++    LaunchedEffect(Unit) {
++        if (!vm.checkedOnce) {
++            vm.check()
++        }
++    }
++
++    Scaffold(
++        topBar = {
++            TopAppBar(
++                title = { Text("应用更新") },
++                navigationIcon = {
++                    IconButton(onClick = onBack) {
++                        Icon(
++                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
++                            contentDescription = "返回",
++                        )
++                    }
++                },
++            )
++        },
++    ) { innerPadding ->
++        Column(
++            modifier = Modifier
++                .fillMaxSize()
++                .padding(innerPadding)
++                .verticalScroll(rememberScrollState())
++                .padding(horizontal = 16.dp, vertical = 12.dp),
++            verticalArrangement = Arrangement.spacedBy(12.dp),
++        ) {
++            CurrentVersionCard()
++
++            when {
++                vm.isChecking -> CheckingCard()
++
++                vm.checkError != null -> TipsCard(
++                    title = "获取最新版本失败",
++                    body = vm.checkError.orEmpty(),
++                    actionText = "重试",
++                    onAction = { vm.check() },
++                )
++
++                vm.release != null -> ReleaseSection(
++                    release = vm.release!!,
++                    vm = vm,
++                )
++
++                // 首次进入还没开始查（例如自动检查被跳过）时给个手动入口。
++                else -> TipsCard(
++                    title = "还没有检查更新",
++                    body = "点击下面按钮获取最新 Release 信息。",
++                    actionText = "检查更新",
++                    onAction = { vm.check() },
++                )
++            }
++        }
++    }
++}
++
++/** 当前安装版本 + 构建时刻，避免用户分不清手里的包是哪次 CI 出的。 */
++@Composable
++private fun CurrentVersionCard() {
++    InfoCard(title = "当前版本") {
++        Text(
++            text = "${BuildConfig.VERSION_NAME}（构建号 ${BuildConfig.VERSION_CODE}）",
++            style = MaterialTheme.typography.bodyLarge,
++        )
++        Text(
++            text = "构建于 ${BuildConfig.BUILD_DATE} ${BuildConfig.BUILD_TIME}",
++            style = MaterialTheme.typography.bodySmall,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++        )
++    }
++}
++
++@Composable
++private fun CheckingCard() {
++    InfoCard(title = "检查更新") {
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
++            Spacer(modifier = Modifier.size(12.dp))
++            Text(text = "正在获取最新版本…", style = MaterialTheme.typography.bodyMedium)
++        }
++    }
++}
++
++/** 更新信息 + 更新日志 + 下载/安装按钮。 */
++@Composable
++private fun ReleaseSection(
++    release: AppRelease,
++    vm: UpdateViewModel,
++) {
++    val context = LocalContext.current
++    val newer = release.isNewerThanCurrent()
++
++    InfoCard(title = "最新版本") {
++        Text(
++            text = release.title.ifBlank { release.tag },
++            style = MaterialTheme.typography.bodyLarge,
++            maxLines = 2,
++            overflow = TextOverflow.Ellipsis,
++        )
++        Text(
++            text = "版本 ${release.version.ifBlank { release.tag }} · 发布于 ${release.displayPublishedAt}",
++            style = MaterialTheme.typography.bodySmall,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++        )
++        Text(
++            text = when {
++                newer -> "发现新版本，可下载安装。"
++                else -> "当前已是最新版本。"
++            },
++            style = MaterialTheme.typography.bodyMedium,
++            color = if (newer) {
++                MaterialTheme.colorScheme.primary
++            } else {
++                MaterialTheme.colorScheme.onSurfaceVariant
++            },
++        )
++    }
++
++    InfoCard(title = "更新日志") {
++        Text(
++            text = release.displayNotes,
++            style = MaterialTheme.typography.bodyMedium,
++        )
++    }
++
++    DownloadOrInstallAction(release = release, vm = vm)
++
++    val apk = vm.downloadedApk
++    if (apk != null) {
++        Text(
++            text = "安装包已下载：${apk.name}",
++            style = MaterialTheme.typography.bodySmall,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++        )
++    }
++
++    OutlinedButton(
++        onClick = {
++            // 打不开系统安装器时给出可操作的原因，而不是静默失败。
++            val intent = android.content.Intent(
++                android.content.Intent.ACTION_VIEW,
++                android.net.Uri.parse(release.pageUrl),
++            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
++            runCatching { context.startActivity(intent) }
++                .onFailure { Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show() }
++        },
++    ) {
++        Icon(
++            imageVector = Icons.Outlined.OpenInNew,
++            contentDescription = null,
++            modifier = Modifier.size(18.dp),
++        )
++        Spacer(modifier = Modifier.size(8.dp))
++        Text("在浏览器中查看发布页")
++    }
++}
++
++/** 主操作区：下载中显示进度条，下载完变成「点击安装」。 */
++@Composable
++private fun DownloadOrInstallAction(
++    release: AppRelease,
++    vm: UpdateViewModel,
++) {
++    val context = LocalContext.current
++    val downloaded = vm.downloadedApk
++
++    when {
++        vm.isDownloading -> {
++            val percent = (vm.progress * 100f).toInt().coerceIn(0, 100)
++            Column(modifier = Modifier.fillMaxWidth()) {
++                Row(
++                    modifier = Modifier.fillMaxWidth(),
++                    horizontalArrangement = Arrangement.SpaceBetween,
++                ) {
++                    Text(text = "正在下载安装包", style = MaterialTheme.typography.bodyMedium)
++                    Text(text = "$percent%", style = MaterialTheme.typography.bodyMedium)
++                }
++                Spacer(modifier = Modifier.height(8.dp))
++                LinearProgressIndicator(
++                    progress = { vm.progress },
++                    modifier = Modifier.fillMaxWidth(),
++                )
++                Spacer(modifier = Modifier.height(4.dp))
++                Row(
++                    modifier = Modifier.fillMaxWidth(),
++                    horizontalArrangement = Arrangement.End,
++                ) {
++                    TextButton(onClick = { vm.cancelDownload() }) {
++                        Text("取消下载")
++                    }
++                }
++            }
++        }
++
++        downloaded != null -> {
++            Button(
++                onClick = {
++                    if (!ApkInstaller.canInstallPackages(context)) {
++                        // Android 8+ 需要用户先允许「安装未知应用」，直接把设置页递给用户。
++                        Toast.makeText(context, "请先允许本应用安装未知应用", Toast.LENGTH_LONG).show()
++                        ApkInstaller.requestInstallPermission(context)
++                    } else {
++                        // install() 返回错误文案（null 表示已成功拉起安装器）
++                        val error = ApkInstaller.install(context, downloaded)
++                        if (error != null) {
++                            Toast.makeText(context, error, Toast.LENGTH_LONG).show()
++                        }
++                    }
++                },
++                modifier = Modifier.fillMaxWidth(),
++            ) {
++                Text("点击安装")
++            }
++        }
++
++        else -> {
++            Button(
++                onClick = { vm.download(context) },
++                modifier = Modifier.fillMaxWidth(),
++            ) {
++                Icon(
++                    imageVector = Icons.Outlined.Download,
++                    contentDescription = null,
++                    modifier = Modifier.size(18.dp),
++                )
++                Spacer(modifier = Modifier.size(8.dp))
++                Text("下载更新（${formatSize(release.assetSize)}）")
++            }
++            val downloadError = vm.downloadError
++            if (downloadError != null) {
++                Text(
++                    text = "下载失败：$downloadError",
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.error,
++                )
++            }
++        }
++    }
++}
++
++@Composable
++private fun InfoCard(
++    title: String,
++    content: @Composable () -> Unit,
++) {
++    Surface(
++        modifier = Modifier.fillMaxWidth(),
++        shape = MaterialTheme.shapes.medium,
++        color = MaterialTheme.colorScheme.surfaceContainerLow,
++    ) {
++        Column(
++            modifier = Modifier.padding(16.dp),
++            verticalArrangement = Arrangement.spacedBy(6.dp),
++        ) {
++            Text(
++                text = title,
++                style = MaterialTheme.typography.titleSmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++            )
++            content()
++        }
++    }
++}
++
++@Composable
++private fun TipsCard(
++    title: String,
++    body: String,
++    actionText: String,
++    onAction: () -> Unit,
++) {
++    InfoCard(title = title) {
++        Text(text = body, style = MaterialTheme.typography.bodyMedium)
++        TextButton(onClick = onAction) {
++            Text(actionText)
++        }
++    }
++}
++
++/** 安装包体积；小于 1MB 时退回 KB，避免显示成 0.0 MB。 */
++private fun formatSize(bytes: Long): String {
++    if (bytes <= 0L) return "未知大小"
++    val mb = bytes / 1024.0 / 1024.0
++    return if (mb >= 1.0) {
++        String.format(Locale.US, "%.1f MB", mb)
++    } else {
++        String.format(Locale.US, "%.0f KB", bytes / 1024.0)
++    }
++}
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/content/MoreContent.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/content/MoreContent.kt
+index 40933fd0..24e67f8f 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/ui/screen/content/MoreContent.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/ui/screen/content/MoreContent.kt
+@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.Groups
+ import androidx.compose.material.icons.outlined.Info
+ import androidx.compose.material.icons.outlined.RocketLaunch
+ import androidx.compose.material.icons.outlined.Schedule
++import androidx.compose.material.icons.outlined.SystemUpdate
+ import androidx.compose.material.icons.outlined.VisibilityOff
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.runtime.Composable
+@@ -51,6 +52,7 @@ fun MoreContent(
+     onOpenManualTasks: () -> Unit,
+     onOpenRpcDebug: () -> Unit,
+     onOpenExtendTools: () -> Unit,
++    onOpenAppUpdate: () -> Unit,
+     onClearModuleData: () -> Unit,
+     onExportStorageBackup: () -> Unit,
+     onRestoreStorageBackup: () -> Unit,
+@@ -178,6 +180,15 @@ fun MoreContent(
+                 icon = Icons.Outlined.Info,
+             )
+         }
++        item {
++            // 应用更新：进页面后自动查最新 Release，可下载并直接安装
++            SettingsItem(
++                title = "应用更新",
++                subtitle = "检查最新版本、查看更新日志、下载并安装",
++                icon = Icons.Outlined.SystemUpdate,
++                onClick = onOpenAppUpdate,
++            )
++        }
+ 
+         item { Spacer(Modifier.height(8.dp)); SectionTitle("支持") }
+         item {
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/ui/viewmodel/UpdateViewModel.kt b/app/src/main/java/io/github/aoguai/sesameag/ui/viewmodel/UpdateViewModel.kt
+new file mode 100644
+index 00000000..f17ec0a2
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/ui/viewmodel/UpdateViewModel.kt
+@@ -0,0 +1,114 @@
++package io.github.aoguai.sesameag.ui.viewmodel
++
++import android.content.Context
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import androidx.lifecycle.ViewModel
++import androidx.lifecycle.viewModelScope
++import io.github.aoguai.sesameag.data.AppRelease
++import io.github.aoguai.sesameag.data.AppUpdateRepository
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import java.io.File
++
++/**
++ * 应用更新页的状态机：查询最新 Release → 下载 APK（带进度）→ 交给系统安装。
++ *
++ * 下载只写在应用私有目录（externalFilesDir/updates，回退 cacheDir/updates），
++ * 与 res/xml/update_file_paths.xml 的白名单一一对应，否则 FileProvider 取不到 Uri。
++ */
++class UpdateViewModel : ViewModel() {
++
++    var isChecking by mutableStateOf(false)
++        private set
++    var checkedOnce by mutableStateOf(false)
++        private set
++    var release by mutableStateOf<AppRelease?>(null)
++        private set
++    var checkError by mutableStateOf<String?>(null)
++        private set
++
++    var isDownloading by mutableStateOf(false)
++        private set
++    var progress by mutableStateOf(0f)
++        private set
++    var downloadedApk by mutableStateOf<File?>(null)
++        private set
++    var downloadError by mutableStateOf<String?>(null)
++        private set
++
++    private var downloadJob: Job? = null
++
++    /** 查询最新 Release。失败只影响本页，不做全局提示。 */
++    fun check() {
++        if (isChecking) return
++        isChecking = true
++        checkError = null
++        viewModelScope.launch {
++            val result = withContext(Dispatchers.IO) {
++                runCatching { AppUpdateRepository.fetchLatestRelease() }
++            }
++            result.onSuccess { latest ->
++                release = latest
++                downloadedApk = null
++                progress = 0f
++                downloadError = null
++            }.onFailure {
++                checkError = it.message ?: it.javaClass.simpleName
++            }
++            checkedOnce = true
++            isChecking = false
++        }
++    }
++
++    /** 下载最新 APK，进度回调按 1% 节流，避免每 64KB 触发一次重组。 */
++    fun download(context: Context) {
++        val latest = release ?: return
++        if (isDownloading || downloadedApk != null) return
++        isDownloading = true
++        downloadError = null
++        progress = 0f
++        val appContext = context.applicationContext
++        downloadJob = viewModelScope.launch {
++            val result = withContext(Dispatchers.IO) {
++                runCatching {
++                    val dir = AppUpdateRepository.downloadDir(appContext)
++                    AppUpdateRepository.cleanupDownloads(dir, latest.assetName)
++                    AppUpdateRepository.download(latest, File(dir, latest.assetName)) { read, total ->
++                        if (total > 0) {
++                            val ratio = (read.toFloat() / total).coerceIn(0f, 1f)
++                            val last = progress
++                            if (ratio >= 1f || ratio - last >= 0.01f) {
++                                progress = ratio
++                            }
++                        }
++                    }
++                }
++            }
++            result.onSuccess {
++                progress = 1f
++                downloadedApk = it
++            }.onFailure {
++                progress = 0f
++                downloadError = it.message ?: it.javaClass.simpleName
++            }
++            isDownloading = false
++        }
++    }
++
++    /** 用户中途离开或手动取消下载。 */
++    fun cancelDownload() {
++        downloadJob?.cancel()
++        downloadJob = null
++        isDownloading = false
++        progress = 0f
++    }
++
++    override fun onCleared() {
++        super.onCleared()
++        downloadJob?.cancel()
++    }
++}
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/ApkInstaller.kt b/app/src/main/java/io/github/aoguai/sesameag/util/ApkInstaller.kt
+new file mode 100644
+index 00000000..5de27958
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/util/ApkInstaller.kt
+@@ -0,0 +1,86 @@
++package io.github.aoguai.sesameag.util
++
++import android.content.Context
++import android.content.Intent
++import android.net.Uri
++import android.os.Build
++import android.provider.Settings
++import android.util.Log
++import androidx.core.content.FileProvider
++import io.github.aoguai.sesameag.data.General
++import java.io.File
++
++/**
++ * 调起系统安装器安装下载好的 APK。
++ *
++ * 两个曾经踩过的点：
++ * 1. targetSdk 30+ 不能再传 `file://`，必须走 FileProvider 拿到 `content://` 并授予读权限；
++ * 2. Android 8.0+ 需要「安装未知应用」权限，没开时直接 startActivity 会失败且没有提示，
++ *    所以先检查再用设置页引导用户开启。
++ */
++object ApkInstaller {
++    private const val TAG = "ApkInstaller"
++
++    /** 与 AndroidManifest 里 provider 的 authorities 保持一致。 */
++    private const val AUTHORITY = General.MODULE_PACKAGE_NAME + ".fileprovider"
++
++    private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
++
++    /** 是否允许安装未知来源应用（8.0 以下恒为 true）。 */
++    fun canInstallPackages(context: Context): Boolean {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            return true
++        }
++        return context.packageManager.canRequestPackageInstalls()
++    }
++
++    /** 打开「安装未知应用」授权页。 */
++    fun requestInstallPermission(context: Context): Boolean {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            return false
++        }
++        val intent = Intent(
++            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
++            Uri.parse("package:${General.MODULE_PACKAGE_NAME}"),
++        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++        return runCatching { context.startActivity(intent) }
++            .onFailure { Log.w(TAG, "打开安装权限页失败", it) }
++            .isSuccess
++    }
++
++    /**
++     * 启动系统安装程序。
++     *
++     * @return `null` 表示已成功拉起安装器；否则返回失败原因，供页面直接展示。
++     */
++    fun install(context: Context, apk: File): String? {
++        if (!apk.exists() || apk.length() <= 0L) {
++            return "安装包不存在或已损坏，请重新下载"
++        }
++        if (!canInstallPackages(context)) {
++            requestInstallPermission(context)
++            return "请先允许「安装未知应用」，返回后再点一次安装"
++        }
++
++        val uri: Uri = runCatching {
++            FileProvider.getUriForFile(context, AUTHORITY, apk)
++        }.getOrElse {
++            Log.e(TAG, "无法生成安装包 Uri", it)
++            return "无法打开安装包：FileProvider 配置异常"
++        }
++
++        val intent = Intent(Intent.ACTION_VIEW).apply {
++            setDataAndType(uri, APK_MIME_TYPE)
++            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++        }
++        return runCatching { context.startActivity(intent) }
++            .fold(
++                onSuccess = { null },
++                onFailure = {
++                    Log.e(TAG, "调起安装器失败", it)
++                    "没有找到可用的安装程序"
++                },
++            )
++    }
++}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt b/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt
 new file mode 100644
 index 00000000..5db3de21
@@ -7857,3 +8796,22 @@ index 00000000..ff62424c
 +    /** 当前模块名，供风控日志的 module 字段使用。 */
 +    fun module(): String? = holder.get()?.module?.takeIf { it.isNotBlank() }
 +}
+diff --git a/app/src/main/res/xml/update_file_paths.xml b/app/src/main/res/xml/update_file_paths.xml
+new file mode 100644
+index 00000000..37d34fe1
+--- /dev/null
++++ b/app/src/main/res/xml/update_file_paths.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++  应用更新下载的 APK 通过 FileProvider 暴露给系统安装器。
++  下载目录与 AppUpdateRepository 保持一致：优先 externalFilesDir/updates，回退 cacheDir/updates。
++-->
++<paths xmlns:android="http://schemas.android.com/apk/res/android">
++    <external-files-path
++        name="updates_external"
++        path="updates/" />
++    <cache-path
++        name="updates_cache"
++        path="updates/" />
++</paths>

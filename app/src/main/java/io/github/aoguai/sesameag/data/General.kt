@@ -34,6 +34,12 @@ object General {
     const val MODULE_PACKAGE_NAME: String = "io.github.aoguai.sesameag"
     const val MODULE_PACKAGE_UI_ICON : String = "$MODULE_PACKAGE_NAME.ui.MainActivityAlias"
 
-    const val PROJECT_HOMEPAGE_URL: String = "https://github.com/Sesame-AG/Sesame-AG"
+    /**
+     * 本仓库（fork）主页地址。
+     *
+     * 指向本构建对应的仓库，而不是上游 `Sesame-AG/Sesame-AG`：发布、更新日志和 APK 都在这里，
+     * 更多页面底部的 GitHub 入口与「应用更新」页都基于这个仓库。
+     */
+    const val PROJECT_HOMEPAGE_URL: String = "https://github.com/zhiyu0215/Sesame-AG"
 }
 

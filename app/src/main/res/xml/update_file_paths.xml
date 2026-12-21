@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  应用更新下载的 APK 通过 FileProvider 暴露给系统安装器。
+  下载目录与 AppUpdateRepository 保持一致：优先 externalFilesDir/updates，回退 cacheDir/updates。
+-->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-files-path
+        name="updates_external"
+        path="updates/" />
+    <cache-path
+        name="updates_cache"
+        path="updates/" />
+</paths>

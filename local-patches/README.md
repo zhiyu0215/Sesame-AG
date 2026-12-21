@@ -19,6 +19,7 @@
 - 新增 `hook/captcha/` 共 19 个文件：从 `Dragon813/Sesame-GR` 迁移的验证码自动处理，已全部 Kotlin 化并适配 libxposed 102。
 - 新增 `util/RiskReport.kt`、`util/TaskScope.kt`、`util/TaskRiskTrace.kt`：风控中心的结构化日志与「当前是哪条具体任务」的上下文。
 - 新增 `util/SessionWakeLock.kt`：宿主进程初始化即持 `PARTIAL_WAKE_LOCK` 并续期，解决切后台任务暂停。
+- 新增「应用更新」：`data/AppUpdateRepository.kt`（拉本仓库最新 Release + 带进度下载）、`ui/viewmodel/UpdateViewModel.kt`、`ui/screen/UpdateScreen.kt`、`util/ApkInstaller.kt`（FileProvider + 未知来源权限），清单新增 `REQUEST_INSTALL_PACKAGES` 与 `res/xml/update_file_paths.xml`；更多页面新增「应用更新」入口，GitHub 入口指向本仓库。
 - 修改 `LogCatalog`/`Log`（新增"风控中心"通道）、`RpcOfflineRisk`（`classify()` 区分硬拦截与业务限流，命中即跳过不暂停）、`BaseModel`（验证码开关、风控跳过开关、保持唤醒默认开）、`TaskFlow`（业务限流跳过当前条目并记风控日志）、`TaskRunner`/`ApplicationHook`/`ApplicationResumeCoordinator`（存活锁续期）、`StoreAccess`/`Files`（二进制写入）、`ApplicationHook`（安装验证码 Hook）、`build.gradle.kts`（版本号不带 debug）。
 
 ## 如何更新补丁
@@ -37,7 +38,7 @@ git reset
 ```
 
 > 必须排除 `local-patches`（否则补丁会把自己包进去）和 `.github`（CI 配置属于本仓库，不该重放到上游代码里）。
-> 导出后确认文件数正常（当前 44 个）：`grep -c '^diff --git' local-patches/0001-captcha-and-risk-center.patch`。
+> 导出后确认文件数正常（当前 54 个）：`grep -c '^diff --git' local-patches/0001-captcha-and-risk-center.patch`。
 > 如果这个数明显偏小，说明 `BASE` 取错了（拿到的是自己的提交而不是上游）。
 
 新增一组互相独立的改动时，建议用新编号文件（如 `0002-xxx.patch`），便于单独回退。

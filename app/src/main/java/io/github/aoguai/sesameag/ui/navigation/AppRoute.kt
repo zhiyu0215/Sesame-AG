@@ -35,6 +35,10 @@ sealed interface AppRoute : NavKey {
     @Serializable
     data object ExtendTools : AppRoute
 
+    /** 应用更新：显示最新 Release 的 APK 与更新日志，支持下载进度和直接安装。 */
+    @Serializable
+    data object AppUpdate : AppRoute
+
     @Serializable
     data class LogDetails(val source: LogSource) : AppRoute
 }

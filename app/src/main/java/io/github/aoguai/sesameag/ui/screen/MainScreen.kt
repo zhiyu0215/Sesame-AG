@@ -251,6 +251,7 @@ fun MainScreen(
                 onOpenManualTasks = { navigate(AppRoute.ManualTasks) },
                 onOpenRpcDebug = { navigate(AppRoute.RpcDebug) },
                 onOpenExtendTools = { navigate(AppRoute.ExtendTools) },
+                onOpenAppUpdate = { navigate(AppRoute.AppUpdate) },
                 onClearModuleData = {
                     interceptedEvent(MainActivity.MainUiEvent.ClearConfig)
                 },
@@ -295,6 +296,9 @@ fun MainScreen(
                     navigate(AppRoute.LogDetails(LogSource.FilePath(path)))
                 },
             )
+        }
+        entry<AppRoute.AppUpdate> {
+            UpdateScreen(onBack = { currentStack.removeLastOrNull() })
         }
         entry<AppRoute.ExtendTools> {
             ExtendScreen(
