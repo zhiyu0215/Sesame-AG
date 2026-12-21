@@ -4548,6 +4548,16 @@ class AntForest : ModelTask(), EnergyCollectCallback {
 
             TaskRpcFailureType.UNSUPPORTED_NO_CLOSURE -> {
                 blacklistClassifiedForestTask(taskType, code)
+                // 长期黑名单：这类任务接口层面做不了，之后每次执行直接跳过，避免反复撞风控。
+                TaskBlacklist.addUnsupported(
+                    moduleName = forestTaskBlacklistModule,
+                    taskId = taskType,
+                    taskTitle = taskTitle,
+                    reason = "不支持rpc调用",
+                    detail = detail,
+                    rpc = rpc,
+                    code = code,
+                )
                 tryKey?.let(forestTaskTryCount::remove)
                 Log.error(TAG, "森林任务[$taskTitle] classification=UNSUPPORTED_NO_CLOSURE decision=BLACKLIST reason=无法由当前业务动作完成 $detail")
                 false

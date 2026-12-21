@@ -27,6 +27,7 @@ enum class LogTechKind(val displayName: String) {
     DEBUG("调试"),
     ERROR("错误"),
     RISK("风控"),
+    BLACKLIST("黑名单"),
     CAPTURE("抓包"),
     SYSTEM("系统");
 }
@@ -90,6 +91,16 @@ enum class LogChannel(
         viewerGroup = LogViewerGroup.OVERVIEW,
         visibleInViewer = true,
         logTag = "风控"
+    ),
+    BLACKLIST(
+        loggerName = "blacklist",
+        displayName = "黑名单",
+        moduleDomain = LogModuleDomain.SYSTEM,
+        techKind = LogTechKind.BLACKLIST,
+        description = "任务被加入或移出「无法自动完成」长期黑名单的明细：谁、哪个模块、命中原因、code/rpc 与处理结果",
+        viewerGroup = LogViewerGroup.OVERVIEW,
+        visibleInViewer = true,
+        logTag = "黑名单"
     ),
     COMMON(
         loggerName = "common",
@@ -316,6 +327,11 @@ object LogCatalog {
     val channels: List<LogChannel> = LogChannel.entries
 
     private val channelSourceTagAliases: Map<LogChannel, Set<String>> = mapOf(
+        LogChannel.BLACKLIST to setOf(
+            "黑名单",
+            "TaskBlacklist",
+            "UnsupportedTaskStore"
+        ),
         LogChannel.RISK to setOf(
             "风控",
             "RiskControl",

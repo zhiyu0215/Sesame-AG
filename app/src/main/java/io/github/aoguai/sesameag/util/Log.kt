@@ -209,6 +209,21 @@ object Log {
         risk(formatTaggedMessage(tag, msg))
     }
 
+    /**
+     * 黑名单中心：任务被加入/移出「无法自动完成」长期黑名单的逐条明细。
+     *
+     * 每条都带原因、任务键、code/rpc 与处理结果，方便事后判断要不要手工放行。
+     */
+    @JvmStatic
+    fun blacklist(msg: String) {
+        write(LogChannel.BLACKLIST, Severity.INFO, msg.replace("\r", "\\r").replace("\n", "\\n"))
+    }
+
+    @JvmStatic
+    fun blacklist(tag: String, msg: String) {
+        blacklist(formatTaggedMessage(tag, msg))
+    }
+
     @JvmStatic
     fun record(msg: String, type: Int = 1) {
         val taggedMessage = extractTaggedModuleMessage(msg)

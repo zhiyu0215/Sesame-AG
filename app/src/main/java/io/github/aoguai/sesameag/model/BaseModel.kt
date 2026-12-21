@@ -7,6 +7,7 @@ import io.github.aoguai.sesameag.model.modelFieldExt.IntegerModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.IntegerModelField.MultiplyIntegerModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.SelectAndCountModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.RiskSkipTaskModelField
+import io.github.aoguai.sesameag.model.modelFieldExt.UnsupportedTaskModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.StringModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.TimePointListModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.TimeWindowListModelField
@@ -58,6 +59,8 @@ class BaseModel : Model() {
         modelFields.addField(autoSlideCaptchaEnabled) // 自动处理验证码（滑块/拼图）
         modelFields.addField(businessLimitSkipEnabled) // 业务限流自动跳过
         modelFields.addField(businessLimitSkipTasks) // 业务限流自动跳过 | 今日已跳过
+        modelFields.addField(unsupportedTaskSkipEnabled) // 无法自动完成的任务加入长期黑名单
+        modelFields.addField(unsupportedTaskSkip) // 无法自动完成 | 长期黑名单
         modelFields.addField(debugMode) // 是否开启抓包调试模式
         modelFields.addField(logTotalSizeCapMb) // 日志归档总容量上限
         modelFields.addField(sendHookData) // 启用Hook数据转发
@@ -325,6 +328,32 @@ class BaseModel : Model() {
                 "列表默认是空的，任务运行中遇到 1009「当前参与人数过多」这类业务限流时，" +
                     "才会把被挡住的那一条具体任务加进来，其它任务继续执行；次日 00:00 自动清空。" +
                     "取消勾选表示今天恢复执行该任务。",
+            )
+
+        /**
+         * 无法自动完成的任务（如 400000040「不支持rpc调用」）是否加入长期黑名单。
+         */
+        val unsupportedTaskSkipEnabled: BooleanModelField =
+            BooleanModelField(
+                "unsupportedTaskSkipEnabled",
+                "不可用任务加入长期黑名单",
+                true,
+            ).withDesc(
+                "遇到「不支持rpc调用 / 不支持RPC完成」这类无论怎么重试都不会成功的任务，" +
+                    "把该条任务记入长期黑名单，之后每次执行直接跳过，避免反复请求同一接口、白白增加风控暴露面。" +
+                    "关闭后只记录不跳过。",
+            )
+
+        /**
+         * 长期黑名单列表：长期有效，可在设置里逐条取消勾选恢复。
+         */
+        val unsupportedTaskSkip: UnsupportedTaskModelField =
+            UnsupportedTaskModelField(
+                "unsupportedTaskSkip",
+                "不可用任务 | 长期黑名单",
+                "列表初始为空，任务运行中命中「不支持rpc调用」这类接口不可用的结果时，" +
+                    "才会把该条具体任务加进来，之后每次执行都跳过；不按天清空。" +
+                    "取消勾选表示把该任务移出黑名单，下次执行会重新尝试。",
             )
 
         /**

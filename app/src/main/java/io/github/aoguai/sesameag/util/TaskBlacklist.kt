@@ -116,6 +116,10 @@ object TaskBlacklist {
     /** 返回实际命中条目及存储来源，供任务流记录一次诊断。 */
     fun findMatch(moduleName: String?, taskInfo: String?, autoBlacklist: Set<String>? = null): Pair<String, String>? {
         if (moduleName.isNullOrBlank() || taskInfo.isNullOrBlank()) return null
+        // 长期名单优先：这类任务的接口本身不可用，任何重试都是白撞风控。
+        if (UnsupportedTaskStore.isEnabled() && UnsupportedTaskStore.contains(moduleName, taskInfo)) {
+            return "长期（接口不可用，可在设置里取消勾选恢复）" to taskInfo
+        }
         relatedModuleNames(moduleName).forEach { name ->
             DEFAULT_BLACKLIST[name]?.firstOrNull { isMatch(taskInfo, it) }?.let {
                 return "默认" to it
@@ -219,6 +223,30 @@ object TaskBlacklist {
     }
 
     /**
+     * 记入「无法自动完成」的**长期**黑名单（不按天清空）。
+     *
+     * 只应用于接口层面确定做不了的任务（典型：400000040「不支持rpc调用」）。
+     * 业务受限、系统繁忙、稍后再试一律不要走这里——那些是临时态。
+     */
+    fun addUnsupported(
+        moduleName: String?,
+        taskId: String?,
+        taskTitle: String = "",
+        reason: String,
+        detail: String? = null,
+        rpc: String? = null,
+        code: String? = null,
+    ): Boolean = UnsupportedTaskStore.record(
+        moduleName = moduleName,
+        taskKey = taskId,
+        title = taskTitle,
+        reason = reason,
+        detail = detail,
+        rpc = rpc,
+        code = code,
+    )
+
+    /**
      * 自动添加任务到模块黑名单。
      *
      * 调用方必须已经把失败分类为“无稳定完成闭环”或“稳定非重试参数错误”。
@@ -244,11 +272,25 @@ object TaskBlacklist {
                 else -> return
             }
 
-        if (!addBlacklistEntry(moduleName, taskId)) return
+        val addedToDaily = addBlacklistEntry(moduleName, taskId)
         val taskInfo = if (taskTitle.isNotBlank()) "$taskId - $taskTitle" else taskId
-        Log.record(
-            TAG,
-            "模块[$moduleName]任务[$taskInfo]因$reason 已加入当日自动黑名单（用于避免当天重复尝试，不代表账号异常）",
-        )
+        if (addedToDaily) {
+            Log.record(
+                TAG,
+                "模块[$moduleName]任务[$taskInfo]因$reason 已加入当日自动黑名单（用于避免当天重复尝试，不代表账号异常）",
+            )
+        }
+        // 「不支持rpc调用」属于接口层面做不了：重试只会反复请求同一接口、白白增加风控暴露面，
+        // 因此额外记入长期黑名单（不按天清空，设置里可取消勾选恢复）。
+        if (reason == "不支持rpc调用") {
+            addUnsupported(
+                moduleName = moduleName,
+                taskId = taskId,
+                taskTitle = taskTitle,
+                reason = reason,
+                detail = "命中 code=$errorCode，无法由当前业务动作完成",
+                code = errorCode,
+            )
+        }
     }
 }
