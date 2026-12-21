@@ -140,6 +140,17 @@ object RpcOfflineRisk {
         message: String,
     ): Boolean = RiskSkipStore.isSkipEnabled() && classify(code, message) == RiskKind.BUSINESS_LIMIT
 
+    /**
+     * 真正的硬风控：需要停下当前轮或进入离线。
+     *
+     * 业务限流（1009「当前参与人数过多」等）**不算**，否则调用方会把它当停止条件，
+     * 又退回全局暂停。走 HTTP 的游戏类上报没有 enterOfflineIfNeeded 这一层，必须用它。
+     */
+    fun isHardOfflineRisk(jsonObject: JSONObject): Boolean {
+        if (!isOfflineRisk(jsonObject)) return false
+        return !isBusinessLimit(extractCode(jsonObject), extractMessage(jsonObject))
+    }
+
     fun enterOfflineIfNeeded(
         source: String,
         code: String,

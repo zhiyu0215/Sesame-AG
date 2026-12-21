@@ -6567,6 +6567,28 @@ index 5681c5b0..56a1869a 100644
      /**
       * 确保指定的目录存在且不是一个文件。
       */
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/GameTask.kt b/app/src/main/java/io/github/aoguai/sesameag/util/GameTask.kt
+index f2f820a0..d22bd1d8 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/util/GameTask.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/util/GameTask.kt
+@@ -684,7 +684,7 @@ class GameTask private constructor(
+             if (token == null) {
+                 GameTaskSingleReportResult(
+                     false, "登录失败：HTTP=$responseCode", RpcOfflineRisk.extractCode(response),
+-                    responseText, stopCurrentRound = responseCode in setOf(401, 403) || RpcOfflineRisk.isOfflineRisk(response),
++                    responseText, stopCurrentRound = responseCode in setOf(401, 403) || RpcOfflineRisk.isHardOfflineRisk(response),
+                 )
+             } else {
+                 check(sessionCurrent()) { "账号会话已变化或已离线" }
+@@ -897,7 +897,7 @@ class GameTask private constructor(
+                     message = "上报失败：本批请求=$current/$total HTTP=$responseCode",
+                     code = RpcOfflineRisk.extractCode(response),
+                     raw = responseText,
+-                    stopCurrentRound = responseCode in setOf(401, 403) || RpcOfflineRisk.isOfflineRisk(response),
++                    stopCurrentRound = responseCode in setOf(401, 403) || RpcOfflineRisk.isHardOfflineRisk(response),
+                     writeStarted = true,
+                     authenticationFailed = authenticationFailed,
+                 )
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt b/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt
 index e1971f21..8c4fe039 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt
@@ -7144,7 +7166,7 @@ index 00000000..b54369e7
 +    private fun countEntries(modules: Map<String, Set<String>>): Int = modules.values.sumOf { it.size }
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt b/app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt
-index 568e0b57..97bf8e9f 100644
+index 568e0b57..245f4b7f 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/RpcOfflineRisk.kt
 @@ -24,6 +24,56 @@ object RpcOfflineRisk {
@@ -7204,7 +7226,7 @@ index 568e0b57..97bf8e9f 100644
      /** 只用于本次真实响应；I07 的历史源错误不能归因到当前 RPC。 */
      fun isHardBlocked(jsonObject: JSONObject): Boolean {
          val code = extractCode(jsonObject).trim()
-@@ -80,6 +130,16 @@ object RpcOfflineRisk {
+@@ -80,6 +130,27 @@ object RpcOfflineRisk {
                      response.optString("sspErrorCode") == XLIGHT_TRAFFIC_RESTRICTION_SSP_CODE
              }
  
@@ -7218,10 +7240,21 @@ index 568e0b57..97bf8e9f 100644
 +        message: String,
 +    ): Boolean = RiskSkipStore.isSkipEnabled() && classify(code, message) == RiskKind.BUSINESS_LIMIT
 +
++    /**
++     * 真正的硬风控：需要停下当前轮或进入离线。
++     *
++     * 业务限流（1009「当前参与人数过多」等）**不算**，否则调用方会把它当停止条件，
++     * 又退回全局暂停。走 HTTP 的游戏类上报没有 enterOfflineIfNeeded 这一层，必须用它。
++     */
++    fun isHardOfflineRisk(jsonObject: JSONObject): Boolean {
++        if (!isOfflineRisk(jsonObject)) return false
++        return !isBusinessLimit(extractCode(jsonObject), extractMessage(jsonObject))
++    }
++
      fun enterOfflineIfNeeded(
          source: String,
          code: String,
-@@ -88,11 +148,32 @@ object RpcOfflineRisk {
+@@ -88,11 +159,32 @@ object RpcOfflineRisk {
          if (!isOfflineRisk(code, message)) {
              return false
          }
