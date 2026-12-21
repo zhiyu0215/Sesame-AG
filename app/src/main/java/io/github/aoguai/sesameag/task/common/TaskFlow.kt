@@ -7,6 +7,7 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
 import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.util.CoroutineUtils
+import io.github.aoguai.sesameag.util.ExecutionDigest
 import io.github.aoguai.sesameag.util.RiskReport
 import io.github.aoguai.sesameag.util.RiskSkipTally
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
@@ -437,7 +438,7 @@ class TaskFlowEngine(
                     item = item.title.ifBlank { item.id },
                     note = "业务限流，跳过该任务并继续下一条",
                 )
-                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT)
+                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT, countAsFailure = false)
                 adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
                 return
             }
@@ -465,7 +466,7 @@ class TaskFlowEngine(
                     item = item.title.ifBlank { item.id },
                     note = "命中风控，跳过该任务并继续下一条",
                 )
-                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT)
+                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT, countAsFailure = false)
                 adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
                 return
             }
@@ -995,7 +996,20 @@ class TaskFlowEngine(
         result: TaskFlowActionResult,
         failureType: TaskRpcFailureType,
         decision: TaskFlowDecision,
+        countAsFailure: Boolean = true,
     ) {
+        // 摘要必须能说清「哪个模块的哪条子任务失败了」：在这里登记明细。
+        // 风控跳过（SKIP_CURRENT）已由 RiskSkipTally 单独记账，不重复登记，避免同一条失败出现两次。
+        if (countAsFailure && failureType != TaskRpcFailureType.TERMINAL_DONE) {
+            ExecutionDigest.recordFailure(
+                module = adapter.moduleName,
+                item = item.title.ifBlank { item.id },
+                action = action.logName,
+                classification = "$failureType/$decision",
+                code = result.code,
+                message = result.message.ifBlank { result.detail },
+            )
+        }
         val message =
             buildString {
                 append(adapter.flowName)

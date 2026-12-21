@@ -14,6 +14,19 @@ import java.util.concurrent.atomic.AtomicInteger
 object Log {
     private const val MAX_DUPLICATE_ERRORS = 3
 
+    /**
+     * 模块日志的「失败特征词」。
+     *
+     * 业务模块日志是自由文案（`Log.forest("收取好友能量成功")`），没有结构化的成功/失败标记，
+     * 因此按文案特征判断：命中任意一个词就认为这条不是成功记录，只写「全部日志」。
+     * 判断只作用于业务模块通道，汇总/技术通道不受影响。
+     */
+    private val moduleLogFailureKeywords = listOf(
+        "失败", "出错", "错误", "异常", "中断", "跳过", "未能", "无法", "不支持",
+        "不满足", "黑名单", "超时", "风控", "拦截", "已取消", "未完成", "放弃",
+        "降级", "未取得", "不存在", "已过期",
+    )
+
     private val errorCountMap = ConcurrentHashMap<String, AtomicInteger>()
     private val loggerMap: Map<LogChannel, Logger>
 
@@ -131,8 +144,36 @@ object Log {
         }
     }
 
+    /**
+     * 模块日志只显示成功的任务。
+     *
+     * - 只作用于业务模块通道（森林/庄园/新村…），「全部日志」、执行摘要、风控中心、错误日志照旧全量记录；
+     * - WARN / ERROR 一律不进模块日志，它们已经写进错误日志；
+     * - INFO 按 [moduleLogFailureKeywords] 判断，命中即视为失败记录。
+     */
+    private fun isHiddenFromModuleLog(channel: LogChannel, severity: Severity, msg: String): Boolean {
+        if (channel.viewerGroup != LogViewerGroup.MODULES) {
+            return false
+        }
+        // value 是 Boolean?（字段未初始化时为 null），这里只在明确关闭时才放行，
+        // 默认/未初始化都按开启处理。
+        if (BaseModel.moduleLogSuccessOnly.value == false) {
+            return false
+        }
+        if (severity == Severity.WARN || severity == Severity.ERROR) {
+            return true
+        }
+        return moduleLogFailureKeywords.any { msg.contains(it) }
+    }
+
     private fun logRaw(channel: LogChannel, severity: Severity, msg: String) {
         Logback.refreshIfCrossDay()
+
+        // 业务模块日志只保留成功内容：失败/中断/命中黑名单/风控跳过的记录只进「全部日志」。
+        // 过滤放在 logRaw 这个唯一出口，模块日志的所有写入路径（business / record / error 的标签转发）都会经过这里。
+        if (isHiddenFromModuleLog(channel, severity, msg)) {
+            return
+        }
 
         // 稳定的 Android 日志出口独立于文件通道开关，供早期故障回填。
         if (severity == Severity.WARN || severity == Severity.ERROR) {

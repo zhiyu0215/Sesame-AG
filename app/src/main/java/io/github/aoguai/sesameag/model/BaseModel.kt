@@ -55,7 +55,8 @@ class BaseModel : Model() {
         modelFields.addField(setMaxErrorCount) // 异常次数阈值
         modelFields.addField(customRpcScheduleEnable) // 自定义RPC(配置文件+定时执行)
         modelFields.addField(autoSlideCaptchaEnabled) // 自动处理验证码（滑块/拼图）
-        modelFields.addField(businessLimitSkipEnabled) // 风控命中自动跳过当前任务
+         modelFields.addField(businessLimitSkipEnabled) // 风控命中自动跳过当前任务
+         modelFields.addField(moduleLogSuccessOnly) // 模块日志只显示成功的任务
         modelFields.addField(debugMode) // 是否开启抓包调试模式
         modelFields.addField(logTotalSizeCapMb) // 日志归档总容量上限
         modelFields.addField(sendHookData) // 启用Hook数据转发
@@ -312,6 +313,16 @@ class BaseModel : Model() {
                 "遇到风控（1009「当前参与人数过多」这类人工限流、验证拦截等）时，" +
                     "只跳过被挡住的那一条具体任务并继续执行下一条，不会停掉整个模块；" +
                     "跳过的任务不记录，下一轮仍会重新尝试。关闭后恢复原有行为：进入离线冷却并停掉整轮。",
+            )
+
+        /**
+         * 业务模块日志（森林日志、庄园日志等）只显示成功的任务。
+         */
+        val moduleLogSuccessOnly: BooleanModelField =
+            BooleanModelField("moduleLogSuccessOnly", "模块日志只显示成功", true).withDesc(
+                "开启后，各业务模块日志（森林日志、庄园日志等）只保留成功完成的任务；" +
+                    "失败、中断、命中黑名单与风控跳过的任务不再写进模块日志，" +
+                    "但仍会完整写进「全部日志」和执行摘要的失败明细，需要细节时看那里即可。",
             )
 
         /**

@@ -432,6 +432,26 @@ object LogCatalog {
         return channelSourceTagAliases[channel].orEmpty()
     }
 
+    /**
+     * 把模块标识统一成中文模块名。
+     *
+     * 各适配器的 `moduleName` 有的写英文标识（`AntFarm`），有的直接写中文（`蚂蚁庄园`），
+     * 执行摘要需要给人看，所以要统一：先按来源标签别名查，再按模块域/通道显示名查。
+     */
+    @JvmStatic
+    fun moduleDisplayName(raw: String?): String {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) {
+            return "未知模块"
+        }
+        findBySourceTagAlias(value)?.let { return it.moduleDomain.displayName }
+        LogModuleDomain.entries.firstOrNull { it.displayName.equals(value, ignoreCase = true) }
+            ?.let { return it.displayName }
+        LogChannel.entries.firstOrNull { it.displayName.equals(value, ignoreCase = true) }
+            ?.let { return it.moduleDomain.displayName }
+        return value
+    }
+
     @JvmStatic
     fun findByFileName(fileName: String?): LogChannel? {
         if (fileName.isNullOrBlank()) {

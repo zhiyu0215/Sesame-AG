@@ -6525,19 +6525,20 @@ index a88cf660..d29d0047 100644
      private fun isRetryableRpcError(
          errorCode: String,
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt b/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
-index 070f2fe7..161a09aa 100644
+index 070f2fe7..1b7c4a39 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
-@@ -54,6 +54,8 @@ class BaseModel : Model() {
+@@ -54,6 +54,9 @@ class BaseModel : Model() {
          modelFields.addField(errNotify) // 异常通知开关
          modelFields.addField(setMaxErrorCount) // 异常次数阈值
          modelFields.addField(customRpcScheduleEnable) // 自定义RPC(配置文件+定时执行)
 +        modelFields.addField(autoSlideCaptchaEnabled) // 自动处理验证码（滑块/拼图）
-+        modelFields.addField(businessLimitSkipEnabled) // 风控命中自动跳过当前任务
++         modelFields.addField(businessLimitSkipEnabled) // 风控命中自动跳过当前任务
++         modelFields.addField(moduleLogSuccessOnly) // 模块日志只显示成功的任务
          modelFields.addField(debugMode) // 是否开启抓包调试模式
          modelFields.addField(logTotalSizeCapMb) // 日志归档总容量上限
          modelFields.addField(sendHookData) // 启用Hook数据转发
-@@ -93,8 +95,9 @@ class BaseModel : Model() {
+@@ -93,8 +96,9 @@ class BaseModel : Model() {
           * 是否保持唤醒状态
           */
          val stayAwake: BooleanModelField =
@@ -6549,7 +6550,7 @@ index 070f2fe7..161a09aa 100644
              )
  
          /**
-@@ -293,6 +296,24 @@ class BaseModel : Model() {
+@@ -293,6 +297,34 @@ class BaseModel : Model() {
                  "网络或 RPC 连续异常达到该次数后进入离线冷却，并可结合异常通知提醒。",
              )
  
@@ -6569,6 +6570,16 @@ index 070f2fe7..161a09aa 100644
 +                "遇到风控（1009「当前参与人数过多」这类人工限流、验证拦截等）时，" +
 +                    "只跳过被挡住的那一条具体任务并继续执行下一条，不会停掉整个模块；" +
 +                    "跳过的任务不记录，下一轮仍会重新尝试。关闭后恢复原有行为：进入离线冷却并停掉整轮。",
++            )
++
++        /**
++         * 业务模块日志（森林日志、庄园日志等）只显示成功的任务。
++         */
++        val moduleLogSuccessOnly: BooleanModelField =
++            BooleanModelField("moduleLogSuccessOnly", "模块日志只显示成功", true).withDesc(
++                "开启后，各业务模块日志（森林日志、庄园日志等）只保留成功完成的任务；" +
++                    "失败、中断、命中黑名单与风控跳过的任务不再写进模块日志，" +
++                    "但仍会完整写进「全部日志」和执行摘要的失败明细，需要细节时看那里即可。",
 +            )
 +
          /**
@@ -6614,7 +6625,7 @@ index 7e747418..0bf686aa 100644
          if (remote) remoteSession.get()!!.remove(file.collection, file.owner, file.resourceName)
          else file.localFile().let { target ->
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
-index 64418a2f..bdd394aa 100644
+index 64418a2f..86752fee 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 @@ -9,6 +9,8 @@ import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
@@ -6626,16 +6637,18 @@ index 64418a2f..bdd394aa 100644
  import io.github.aoguai.sesameag.model.BaseModel
  import io.github.aoguai.sesameag.model.CustomSettings
  import io.github.aoguai.sesameag.model.Model
-@@ -26,6 +28,8 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
+@@ -26,6 +28,10 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
  import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
  import io.github.aoguai.sesameag.util.Log
  import io.github.aoguai.sesameag.util.Notify.updateRunningTaskOrder
++import io.github.aoguai.sesameag.util.ExecutionDigest
++import io.github.aoguai.sesameag.util.LogCatalog
 +import io.github.aoguai.sesameag.util.RiskSkipTally
 +import io.github.aoguai.sesameag.util.SessionWakeLock
  import io.github.aoguai.sesameag.util.TimeUtil
  import kotlinx.coroutines.CancellationException
  import kotlinx.coroutines.CoroutineScope
-@@ -86,6 +90,10 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -86,6 +92,10 @@ class CoroutineTaskRunner(allModels: List<Model>) {
      ) = coroutineScope { // 使用 coroutineScope 创建子作用域
          val startTime = SystemClock.elapsedRealtime()
          var finishedNormally = false
@@ -6646,7 +6659,7 @@ index 64418a2f..bdd394aa 100644
          val activeSession = AccountSessionCoordinator.currentSession()
          runSessionOwnerUserId = activeSession?.userId
          runSessionEpoch = activeSession?.sessionEpoch ?: 0L
-@@ -534,6 +542,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -534,6 +544,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                      else -> "连续 ${idleMs}ms 无执行活动，超过 ${timeoutMs}ms"
                  }
                  val stage = task.executionStartupStage(job) ?: "未取得启动阶段"
@@ -6655,7 +6668,7 @@ index 64418a2f..bdd394aa 100644
                  Log.record(TAG, "⏸ 中断任务: $taskId，原因: $reason，最后阶段：$stage")
                  return if (interrupted) TaskExecutionOutcome.CANCELLED else TaskExecutionOutcome.FAILED
              }
-@@ -554,6 +564,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -554,6 +566,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          }
      }
  
@@ -6685,7 +6698,21 @@ index 64418a2f..bdd394aa 100644
      private fun recordTaskOutcome(
          taskId: String,
          roundStartTime: Long,
-@@ -593,11 +626,15 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -585,6 +620,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+             }
+             TaskExecutionOutcome.FAILED -> {
+                 failureCount.incrementAndGet()
++                // 模块整体失败（异常、流程返回失败）时，模块内部可能没走到任何子任务，
++                // 这里补一条「模块级失败」，保证摘要里一定能看到是哪个模块挂了。
++                ExecutionDigest.recordFailure(
++                    module = taskId,
++                    classification = "模块执行失败",
++                    message = message,
++                )
+                 Log.error(TAG, "❌ 执行失败: $taskId ($timing)$reason，详见任务错误记录")
+             }
+             TaskExecutionOutcome.SKIPPED -> {
+@@ -593,11 +635,15 @@ class CoroutineTaskRunner(allModels: List<Model>) {
              }
              TaskExecutionOutcome.CANCELLED -> {
                  cancelledCount.incrementAndGet()
@@ -6703,25 +6730,53 @@ index 64418a2f..bdd394aa 100644
              }
          }
      }
-@@ -619,6 +656,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -619,6 +665,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          skippedCount.set(0)
          cancelledCount.set(0)
          deferredCount.set(0)
 +        interruptReasons.clear()
 +        deferredNotes.clear()
++        ExecutionDigest.reset()
          allTasksSucceeded.set(true)
          timedTaskCount.set(0)
          executionTimeMs.set(0L)
-@@ -661,6 +700,18 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -653,6 +702,12 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+         )
+     }
+ 
++    /** 摘要里的模块标签：taskId 形如「蚂蚁森林-R1」，剥掉轮次后缀再归一化成中文模块名。 */
++    private fun moduleLabel(taskId: String): String {
++        val base = taskId.substringBeforeLast("-R", taskId)
++        return LogCatalog.moduleDisplayName(base)
++    }
++
+     @SuppressLint("DefaultLocale")
+     private fun printExecutionSummary(startTime: Long, endTime: Long) {
+         val totalTime = endTime - startTime
+@@ -661,6 +716,32 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          Log.summary(TAG, "=== 执行统计 (并发模式) ===")
          Log.summary(TAG, "总耗时: ${totalTime}ms")
          Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
-+        // 只给个数看不出发生了什么：把每个中断/续接任务的原因和时间一起打进摘要。
++        // 只有个数无法定位问题：失败要细化到「模块 + 子任务 + 动作 + 分类/code」。
++        if (ExecutionDigest.hasFailure()) {
++            ExecutionDigest.failureLines().forEach { Log.summary(TAG, "失败详情: $it") }
++        }
++        // 中断/续接同样要标明所属模块：taskId 多数是英文标识，统一转成中文模块名显示。
 +        if (interruptReasons.isNotEmpty()) {
-+            Log.summary(TAG, "中断详情: " + interruptReasons.entries.joinToString("；") { "${it.key}(${it.value})" })
++            Log.summary(
++                TAG,
++                "中断详情: " + interruptReasons.entries.joinToString("；") {
++                    "${moduleLabel(it.key)}[${it.key}](${it.value})"
++                },
++            )
 +        }
 +        if (deferredNotes.isNotEmpty()) {
-+            Log.summary(TAG, "续接详情: " + deferredNotes.entries.joinToString("；") { "${it.key}(${it.value})" })
++            Log.summary(
++                TAG,
++                "续接详情: " + deferredNotes.entries.joinToString("；") {
++                    "${moduleLabel(it.key)}[${it.key}](${it.value})"
++                },
++            )
 +        }
 +        // 风控命中不再停整轮，但它确实挡掉了一些任务，摘要里必须写清楚挡了哪些、之后有没有继续跑。
 +        if (RiskSkipTally.count > 0) {
@@ -6806,13 +6861,14 @@ index e708a37d..a3e44636 100644
                  TaskRpcFailureType.RETRYABLE_RPC
  
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt b/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
-index b2d7e7b3..5d4a2144 100644
+index b2d7e7b3..10c057c6 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
-@@ -7,8 +7,11 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
+@@ -7,8 +7,12 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
  import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
  import io.github.aoguai.sesameag.task.TaskExecutionReport
  import io.github.aoguai.sesameag.util.CoroutineUtils
++import io.github.aoguai.sesameag.util.ExecutionDigest
 +import io.github.aoguai.sesameag.util.RiskReport
 +import io.github.aoguai.sesameag.util.RiskSkipTally
  import io.github.aoguai.sesameag.util.RpcOfflineRisk
@@ -6821,7 +6877,7 @@ index b2d7e7b3..5d4a2144 100644
  import io.github.aoguai.sesameag.util.TimeUtil
  import kotlinx.coroutines.CancellationException
  import org.json.JSONObject
-@@ -55,6 +58,8 @@ enum class DeferredReason {
+@@ -55,6 +59,8 @@ enum class DeferredReason {
  }
  
  enum class TaskFlowDecision {
@@ -6830,7 +6886,7 @@ index b2d7e7b3..5d4a2144 100644
      BLACKLIST,
      STOP_TODAY_OR_CURRENT_CHAIN,
      MARK_HANDLED,
-@@ -407,13 +412,68 @@ class TaskFlowEngine(
+@@ -407,13 +413,68 @@ class TaskFlowEngine(
              val failureKey = if (confirmedUnchanged == false && failedAction.isNotBlank()) failedAction else key
              if (!failures.add(failureKey)) return
              val type = result.failureType ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
@@ -6859,7 +6915,7 @@ index b2d7e7b3..5d4a2144 100644
 +                    item = item.title.ifBlank { item.id },
 +                    note = "业务限流，跳过该任务并继续下一条",
 +                )
-+                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT)
++                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT, countAsFailure = false)
 +                adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
 +                return
 +            }
@@ -6887,7 +6943,7 @@ index b2d7e7b3..5d4a2144 100644
 +                    item = item.title.ifBlank { item.id },
 +                    note = "命中风控，跳过该任务并继续下一条",
 +                )
-+                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT)
++                logFailure(item, action, result, type, TaskFlowDecision.SKIP_CURRENT, countAsFailure = false)
 +                adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
 +                return
 +            }
@@ -6901,7 +6957,7 @@ index b2d7e7b3..5d4a2144 100644
                  else -> decideFailure(type)
              }
              if (decision == TaskFlowDecision.BLACKLIST && identity != null && TimeUtil.getDateStr() == day) {
-@@ -582,6 +642,8 @@ class TaskFlowEngine(
+@@ -582,6 +643,8 @@ class TaskFlowEngine(
              val waiting = linkedMapOf<String, Long>()
              val roundActions = mutableListOf<TaskFlowRoundAction>()
              for ((_, item, action) in buildActionCandidates(items, autoBlacklist)) {
@@ -6910,7 +6966,7 @@ index b2d7e7b3..5d4a2144 100644
                  if (ApplicationHookConstants.isOffline()) return finish(interrupted = true)
                  val key = actionSnapshotKey(item, action)
                  val businessKey = adapter.blacklistKey(item, action)
-@@ -684,6 +746,7 @@ class TaskFlowEngine(
+@@ -684,6 +747,7 @@ class TaskFlowEngine(
                      }
                  }
              }
@@ -6918,6 +6974,142 @@ index b2d7e7b3..5d4a2144 100644
              if (roundActions.isNotEmpty()) {
                  adapter.logInfo("${adapter.flowName}[轮次:$rounds][本轮动作:${describeRoundActions(roundActions)}]")
              }
+@@ -932,7 +996,20 @@ class TaskFlowEngine(
+         result: TaskFlowActionResult,
+         failureType: TaskRpcFailureType,
+         decision: TaskFlowDecision,
++        countAsFailure: Boolean = true,
+     ) {
++        // 摘要必须能说清「哪个模块的哪条子任务失败了」：在这里登记明细。
++        // 风控跳过（SKIP_CURRENT）已由 RiskSkipTally 单独记账，不重复登记，避免同一条失败出现两次。
++        if (countAsFailure && failureType != TaskRpcFailureType.TERMINAL_DONE) {
++            ExecutionDigest.recordFailure(
++                module = adapter.moduleName,
++                item = item.title.ifBlank { item.id },
++                action = action.logName,
++                classification = "$failureType/$decision",
++                code = result.code,
++                message = result.message.ifBlank { result.detail },
++            )
++        }
+         val message =
+             buildString {
+                 append(adapter.flowName)
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt b/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt
+new file mode 100644
+index 00000000..5db3de21
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt
+@@ -0,0 +1,109 @@
++package io.github.aoguai.sesameag.util
++
++import java.util.concurrent.ConcurrentHashMap
++
++/**
++ * 执行摘要的明细台账。
++ *
++ * 摘要以前只有「失败 N 条」，看不出是哪个模块、哪一条子任务失败的。
++ * 这里按「模块 + 子任务 + 动作」聚合同一类失败，供执行摘要直接列出明细；
++ * 只存在内存里，每轮开始由 [TaskRunner][io.github.aoguai.sesameag.task.CoroutineTaskRunner] 清零。
++ *
++ * 注意：本对象只做统计，不负责写日志。失败本身仍由 `TaskFlow.logFailure` 写进
++ * 「全部日志 / 错误日志 / 模块日志」，避免同一条失败被写两遍。
++ */
++object ExecutionDigest {
++
++    /** 模块级失败的占位标签：整块任务失败但没走到具体子任务时使用。 */
++    private const val MODULE_LEVEL_ITEM = "模块级失败"
++
++    /** 明细里最多列出的条数，其余合并成一句「另有 N 类」。 */
++    private const val MAX_DETAIL_LINES = 30
++
++    data class Failure(
++        val module: String,
++        val item: String,
++        val action: String,
++        val classification: String,
++        val code: String,
++        val message: String,
++        val count: Int = 1,
++    )
++
++    private val failures = ConcurrentHashMap<String, Failure>()
++
++    fun reset() {
++        failures.clear()
++    }
++
++    /**
++     * 记录一条失败明细（同类失败只累加次数）。
++     *
++     * @param module 模块名，可为英文标识（如 `AntFarm`），输出时统一转成中文模块名。
++     * @param item 子任务名：好友昵称、任务标题等；为空表示整块模块失败。
++     */
++    @JvmStatic
++    fun recordFailure(
++        module: String?,
++        item: String? = null,
++        action: String? = null,
++        classification: String? = null,
++        code: String? = null,
++        message: String? = null,
++    ) {
++        val moduleName = LogCatalog.moduleDisplayName(module)
++        val itemName = item?.trim()?.takeIf { it.isNotEmpty() } ?: MODULE_LEVEL_ITEM
++        val actionName = action?.trim().orEmpty()
++        val classificationName = classification?.trim().orEmpty()
++        val codeName = code?.trim().orEmpty()
++        val messageName = message?.trim().orEmpty().replace('\n', ' ').take(120)
++        val key = "$moduleName|$itemName|$actionName|$classificationName|$codeName"
++        failures.compute(key) { _, existing ->
++            val base = existing ?: Failure(
++                module = moduleName,
++                item = itemName,
++                action = actionName,
++                classification = classificationName,
++                code = codeName,
++                message = messageName,
++            )
++            base.copy(count = (existing?.count ?: 0) + 1)
++        }
++    }
++
++    fun hasFailure(): Boolean = failures.isNotEmpty()
++
++    /** 失败明细，按「模块 → 子任务」排序，供摘要逐行输出。 */
++    @JvmStatic
++    fun failureLines(): List<String> {
++        val sorted = failures.values.sortedWith(
++            compareBy({ it.module }, { it.item }, { it.action }),
++        )
++        val lines = sorted.take(MAX_DETAIL_LINES).map { failure ->
++            buildString {
++                append(failure.module)
++                append(" · ")
++                append(failure.item)
++                if (failure.action.isNotEmpty()) {
++                    append("（").append(failure.action).append("）")
++                }
++                if (failure.classification.isNotEmpty()) {
++                    append(" 分类=").append(failure.classification)
++                }
++                if (failure.code.isNotEmpty()) {
++                    append(" code=").append(failure.code)
++                }
++                if (failure.message.isNotEmpty()) {
++                    append(" msg=").append(failure.message)
++                }
++                if (failure.count > 1) {
++                    append(" ×").append(failure.count)
++                }
++            }
++        }.toMutableList()
++        if (sorted.size > MAX_DETAIL_LINES) {
++            lines.add("另有 ${sorted.size - MAX_DETAIL_LINES} 类失败未展开，详见错误日志")
++        }
++        return lines
++    }
++}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/Files.kt b/app/src/main/java/io/github/aoguai/sesameag/util/Files.kt
 index 5681c5b0..56a1869a 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/Files.kt
@@ -6964,10 +7156,68 @@ index f2f820a0..d22bd1d8 100644
                      authenticationFailed = authenticationFailed,
                  )
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt b/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt
-index e1971f21..45f08289 100644
+index e1971f21..92cb2eed 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/Log.kt
-@@ -193,6 +193,17 @@ object Log {
+@@ -14,6 +14,19 @@ import java.util.concurrent.atomic.AtomicInteger
+ object Log {
+     private const val MAX_DUPLICATE_ERRORS = 3
+ 
++    /**
++     * 模块日志的「失败特征词」。
++     *
++     * 业务模块日志是自由文案（`Log.forest("收取好友能量成功")`），没有结构化的成功/失败标记，
++     * 因此按文案特征判断：命中任意一个词就认为这条不是成功记录，只写「全部日志」。
++     * 判断只作用于业务模块通道，汇总/技术通道不受影响。
++     */
++    private val moduleLogFailureKeywords = listOf(
++        "失败", "出错", "错误", "异常", "中断", "跳过", "未能", "无法", "不支持",
++        "不满足", "黑名单", "超时", "风控", "拦截", "已取消", "未完成", "放弃",
++        "降级", "未取得", "不存在", "已过期",
++    )
++
+     private val errorCountMap = ConcurrentHashMap<String, AtomicInteger>()
+     private val loggerMap: Map<LogChannel, Logger>
+ 
+@@ -131,9 +144,37 @@ object Log {
+         }
+     }
+ 
++    /**
++     * 模块日志只显示成功的任务。
++     *
++     * - 只作用于业务模块通道（森林/庄园/新村…），「全部日志」、执行摘要、风控中心、错误日志照旧全量记录；
++     * - WARN / ERROR 一律不进模块日志，它们已经写进错误日志；
++     * - INFO 按 [moduleLogFailureKeywords] 判断，命中即视为失败记录。
++     */
++    private fun isHiddenFromModuleLog(channel: LogChannel, severity: Severity, msg: String): Boolean {
++        if (channel.viewerGroup != LogViewerGroup.MODULES) {
++            return false
++        }
++        // value 是 Boolean?（字段未初始化时为 null），这里只在明确关闭时才放行，
++        // 默认/未初始化都按开启处理。
++        if (BaseModel.moduleLogSuccessOnly.value == false) {
++            return false
++        }
++        if (severity == Severity.WARN || severity == Severity.ERROR) {
++            return true
++        }
++        return moduleLogFailureKeywords.any { msg.contains(it) }
++    }
++
+     private fun logRaw(channel: LogChannel, severity: Severity, msg: String) {
+         Logback.refreshIfCrossDay()
+ 
++        // 业务模块日志只保留成功内容：失败/中断/命中黑名单/风控跳过的记录只进「全部日志」。
++        // 过滤放在 logRaw 这个唯一出口，模块日志的所有写入路径（business / record / error 的标签转发）都会经过这里。
++        if (isHiddenFromModuleLog(channel, severity, msg)) {
++            return
++        }
++
+         // 稳定的 Android 日志出口独立于文件通道开关，供早期故障回填。
+         if (severity == Severity.WARN || severity == Severity.ERROR) {
+             android.util.Log.println(
+@@ -193,6 +234,17 @@ object Log {
          runtime(formatTaggedMessage(tag, msg))
      }
  
@@ -6986,7 +7236,7 @@ index e1971f21..45f08289 100644
      fun record(msg: String, type: Int = 1) {
          val taggedMessage = extractTaggedModuleMessage(msg)
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/LogCatalog.kt b/app/src/main/java/io/github/aoguai/sesameag/util/LogCatalog.kt
-index 1de91411..6de688e7 100644
+index 1de91411..952cb224 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/LogCatalog.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/LogCatalog.kt
 @@ -26,6 +26,7 @@ enum class LogTechKind(val displayName: String) {
@@ -7026,6 +7276,33 @@ index 1de91411..6de688e7 100644
          LogChannel.FOREST to setOf(
              "AntForest",
              "AntForestRpcCall",
+@@ -416,6 +432,26 @@ object LogCatalog {
+         return channelSourceTagAliases[channel].orEmpty()
+     }
+ 
++    /**
++     * 把模块标识统一成中文模块名。
++     *
++     * 各适配器的 `moduleName` 有的写英文标识（`AntFarm`），有的直接写中文（`蚂蚁庄园`），
++     * 执行摘要需要给人看，所以要统一：先按来源标签别名查，再按模块域/通道显示名查。
++     */
++    @JvmStatic
++    fun moduleDisplayName(raw: String?): String {
++        val value = raw?.trim().orEmpty()
++        if (value.isEmpty()) {
++            return "未知模块"
++        }
++        findBySourceTagAlias(value)?.let { return it.moduleDomain.displayName }
++        LogModuleDomain.entries.firstOrNull { it.displayName.equals(value, ignoreCase = true) }
++            ?.let { return it.displayName }
++        LogChannel.entries.firstOrNull { it.displayName.equals(value, ignoreCase = true) }
++            ?.let { return it.moduleDomain.displayName }
++        return value
++    }
++
+     @JvmStatic
+     fun findByFileName(fileName: String?): LogChannel? {
+         if (fileName.isNullOrBlank()) {
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/Notify.kt b/app/src/main/java/io/github/aoguai/sesameag/util/Notify.kt
 index 2472cc5f..12e6d065 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/Notify.kt

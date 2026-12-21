@@ -28,6 +28,8 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
 import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.Notify.updateRunningTaskOrder
+import io.github.aoguai.sesameag.util.ExecutionDigest
+import io.github.aoguai.sesameag.util.LogCatalog
 import io.github.aoguai.sesameag.util.RiskSkipTally
 import io.github.aoguai.sesameag.util.SessionWakeLock
 import io.github.aoguai.sesameag.util.TimeUtil
@@ -618,6 +620,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
             }
             TaskExecutionOutcome.FAILED -> {
                 failureCount.incrementAndGet()
+                // 模块整体失败（异常、流程返回失败）时，模块内部可能没走到任何子任务，
+                // 这里补一条「模块级失败」，保证摘要里一定能看到是哪个模块挂了。
+                ExecutionDigest.recordFailure(
+                    module = taskId,
+                    classification = "模块执行失败",
+                    message = message,
+                )
                 Log.error(TAG, "❌ 执行失败: $taskId ($timing)$reason，详见任务错误记录")
             }
             TaskExecutionOutcome.SKIPPED -> {
@@ -658,6 +667,7 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         deferredCount.set(0)
         interruptReasons.clear()
         deferredNotes.clear()
+        ExecutionDigest.reset()
         allTasksSucceeded.set(true)
         timedTaskCount.set(0)
         executionTimeMs.set(0L)
@@ -692,6 +702,12 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         )
     }
 
+    /** 摘要里的模块标签：taskId 形如「蚂蚁森林-R1」，剥掉轮次后缀再归一化成中文模块名。 */
+    private fun moduleLabel(taskId: String): String {
+        val base = taskId.substringBeforeLast("-R", taskId)
+        return LogCatalog.moduleDisplayName(base)
+    }
+
     @SuppressLint("DefaultLocale")
     private fun printExecutionSummary(startTime: Long, endTime: Long) {
         val totalTime = endTime - startTime
@@ -700,12 +716,26 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         Log.summary(TAG, "=== 执行统计 (并发模式) ===")
         Log.summary(TAG, "总耗时: ${totalTime}ms")
         Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
-        // 只给个数看不出发生了什么：把每个中断/续接任务的原因和时间一起打进摘要。
+        // 只有个数无法定位问题：失败要细化到「模块 + 子任务 + 动作 + 分类/code」。
+        if (ExecutionDigest.hasFailure()) {
+            ExecutionDigest.failureLines().forEach { Log.summary(TAG, "失败详情: $it") }
+        }
+        // 中断/续接同样要标明所属模块：taskId 多数是英文标识，统一转成中文模块名显示。
         if (interruptReasons.isNotEmpty()) {
-            Log.summary(TAG, "中断详情: " + interruptReasons.entries.joinToString("；") { "${it.key}(${it.value})" })
+            Log.summary(
+                TAG,
+                "中断详情: " + interruptReasons.entries.joinToString("；") {
+                    "${moduleLabel(it.key)}[${it.key}](${it.value})"
+                },
+            )
         }
         if (deferredNotes.isNotEmpty()) {
-            Log.summary(TAG, "续接详情: " + deferredNotes.entries.joinToString("；") { "${it.key}(${it.value})" })
+            Log.summary(
+                TAG,
+                "续接详情: " + deferredNotes.entries.joinToString("；") {
+                    "${moduleLabel(it.key)}[${it.key}](${it.value})"
+                },
+            )
         }
         // 风控命中不再停整轮，但它确实挡掉了一些任务，摘要里必须写清楚挡了哪些、之后有没有继续跑。
         if (RiskSkipTally.count > 0) {
