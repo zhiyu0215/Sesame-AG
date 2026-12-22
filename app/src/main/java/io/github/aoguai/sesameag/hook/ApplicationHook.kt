@@ -1790,6 +1790,8 @@ class ApplicationHook {
                         } else {
                             mapper.createObjectNode()
                         }
+                        // 新账号必须独立确认使用协议：两个字段都要清掉，否则会继承默认配置里的「已确认」。
+                        configNode.remove("legalAccepted")
                         configNode.remove("legalAcceptedAppVersion")
                         check(Files.writeAtomically(mapper.writeValueAsString(configNode), configFile)) {
                             "config_skeleton_write_failed"

@@ -38,6 +38,15 @@ class Config private constructor() {
 
     /** 用户最近一次确认 LEGAL 说明时对应的应用版本。 */
     var legalAcceptedAppVersion: String? = null
+
+    /**
+     * 是否已确认过 LEGAL 说明（**跨版本保留**）。
+     *
+     * 以前只记录「确认时对应的版本号」，而 [hasAcceptedLegalForCurrentVersion] 又要求它
+     * 完全等于当前 [BuildConfig.VERSION_NAME]，于是每次覆盖安装升级版本号，首页勾选框都会
+     * 退回未勾选。现在改用独立的布尔记录：确认过一次就一直有效，只有显式取消勾选才置 false。
+     */
+    var legalAccepted: Boolean? = null
     
     /**
      * 获取模型字段映射（用于序列化）
@@ -86,11 +95,11 @@ class Config private constructor() {
     }
 
     @JsonIgnore
-    fun hasAcceptedLegalForCurrentVersion(): Boolean {
-        return legalAcceptedAppVersion?.trim().orEmpty() == BuildConfig.VERSION_NAME
-    }
+    fun hasAcceptedLegalForCurrentVersion(): Boolean =
+        isLegalAcceptanceRecorded(legalAccepted, legalAcceptedAppVersion)
 
     fun updateLegalAcceptedForCurrentVersion(accepted: Boolean) {
+        legalAccepted = accepted
         legalAcceptedAppVersion = if (accepted) BuildConfig.VERSION_NAME else ""
     }
 
@@ -111,6 +120,17 @@ class Config private constructor() {
     companion object {
         private const val TAG = "Config"
         private const val LEGAL_ACCEPTED_APP_VERSION_FIELD = "legalAcceptedAppVersion"
+        private const val LEGAL_ACCEPTED_FIELD = "legalAccepted"
+
+        /**
+         * 判定「已确认协议」的唯一口径：内存态与磁盘读取共用，避免出现两套逻辑。
+         *
+         * - [accepted] 为 true ⇒ 确认过，**跨版本有效**（覆盖安装升级后不再回退）。
+         * - 旧版配置没有该布尔字段，但 `legalAcceptedAppVersion` 非空 ⇒ 视为已确认（自动迁移）。
+         * - 显式取消勾选时两者都会被清空，因此不会误判为已确认。
+         */
+        private fun isLegalAcceptanceRecorded(accepted: Boolean?, acceptedVersion: String?): Boolean =
+            accepted == true || !acceptedVersion.isNullOrBlank()
 
         /** 单例实例 */
         @JvmField
@@ -236,8 +256,7 @@ class Config private constructor() {
         @JvmStatic
         fun readLegalAcceptedForCurrentVersion(userId: String?): Boolean {
             val readableFile = resolveReadableConfigFile(userId) ?: return false
-            val acceptedVersion = readLegalAcceptedAppVersion(Files.readFromFile(readableFile))
-            return acceptedVersion?.trim().orEmpty() == BuildConfig.VERSION_NAME
+            return readLegalAcceptance(Files.readFromFile(readableFile))
         }
 
         @JvmStatic
@@ -251,6 +270,7 @@ class Config private constructor() {
             val baseJson = readBaseConfigJsonForLegalWrite(userId, targetFile) ?: return@transaction false
             val mapper = JsonUtil.copyMapper()
             val rootNode = (mapper.readTree(baseJson) as? ObjectNode) ?: mapper.createObjectNode()
+            rootNode.put(LEGAL_ACCEPTED_FIELD, accepted)
             rootNode.put(LEGAL_ACCEPTED_APP_VERSION_FIELD, if (accepted) BuildConfig.VERSION_NAME else "")
             val updatedJson = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(rootNode)
 
@@ -343,6 +363,7 @@ class Config private constructor() {
                     modelField?.reset()
                 }
             }
+            INSTANCE.legalAccepted = null
             INSTANCE.legalAcceptedAppVersion = null
             INSTANCE.loadedUserId = null
             INSTANCE.isInit = false
@@ -357,18 +378,17 @@ class Config private constructor() {
         fun toSaveStr(): String? = JsonUtil.formatJson(INSTANCE)
 
         private fun syncExtraFieldsFromJson(json: String?) {
-            val acceptedVersion = when {
-                json.isNullOrBlank() -> null
-                else -> {
-                    val rootNode = JsonUtil.toNode(json)
-                    if (rootNode?.has(LEGAL_ACCEPTED_APP_VERSION_FIELD) == true) {
-                        rootNode.path(LEGAL_ACCEPTED_APP_VERSION_FIELD).asText("")
-                    } else {
-                        null
-                    }
-                }
+            val rootNode = if (json.isNullOrBlank()) null else JsonUtil.toNode(json)
+            INSTANCE.legalAccepted = if (rootNode?.has(LEGAL_ACCEPTED_FIELD) == true) {
+                rootNode.path(LEGAL_ACCEPTED_FIELD).asBoolean(false)
+            } else {
+                null
             }
-            INSTANCE.legalAcceptedAppVersion = acceptedVersion
+            INSTANCE.legalAcceptedAppVersion = if (rootNode?.has(LEGAL_ACCEPTED_APP_VERSION_FIELD) == true) {
+                rootNode.path(LEGAL_ACCEPTED_APP_VERSION_FIELD).asText("")
+            } else {
+                null
+            }
         }
 
         private fun resolveReadableConfigFile(userId: String?): File? {
@@ -389,18 +409,20 @@ class Config private constructor() {
             return null
         }
 
-        private fun readLegalAcceptedAppVersion(json: String?): String? {
-            return when {
-                json.isNullOrBlank() -> null
-                else -> {
-                    val rootNode = JsonUtil.toNode(json)
-                    if (rootNode?.has(LEGAL_ACCEPTED_APP_VERSION_FIELD) == true) {
-                        rootNode.path(LEGAL_ACCEPTED_APP_VERSION_FIELD).asText("")
-                    } else {
-                        null
-                    }
-                }
+        private fun readLegalAcceptance(json: String?): Boolean {
+            if (json.isNullOrBlank()) return false
+            val rootNode = JsonUtil.toNode(json) ?: return false
+            val accepted = if (rootNode.has(LEGAL_ACCEPTED_FIELD)) {
+                rootNode.path(LEGAL_ACCEPTED_FIELD).asBoolean(false)
+            } else {
+                null
             }
+            val acceptedVersion = if (rootNode.has(LEGAL_ACCEPTED_APP_VERSION_FIELD)) {
+                rootNode.path(LEGAL_ACCEPTED_APP_VERSION_FIELD).asText("")
+            } else {
+                null
+            }
+            return isLegalAcceptanceRecorded(accepted, acceptedVersion)
         }
 
         private fun readBaseConfigJsonForLegalWrite(userId: String?, targetFile: File): String? {
