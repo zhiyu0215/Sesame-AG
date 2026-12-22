@@ -722,10 +722,15 @@ class AriverRpcBridge : RpcBridge {
                             return rpcEntity
                         }
                         if (isRetryableRpcError(errorCode, errorMessage)) {
+                            // error 2000 但文案不含「登录超时」时会落到这条分支：同样属于宿主
+                            // 登录态失效，先打标记，避免被当成普通网络错误累计到熔断阈值。
+                            if (errorCode == "2000") {
+                                SessionProbe.markHostSessionNotReady(errorCode, errorMessage)
+                            }
                             val currentErrorCount = maxErrorCount.incrementAndGet()
                             if (!io.github.aoguai.sesameag.hook.ApplicationHookConstants.offline) {
                                 var enteredOffline = false
-                                if (currentErrorCount > maxErrorThreshold) {
+                                if (currentErrorCount > maxErrorThreshold && !SessionProbe.isHostSessionNotReady()) {
                                     // 常驻标题与告警统一由 enterOffline 单点驱动
                                     io.github.aoguai.sesameag.hook.ApplicationHookConstants.enterOffline(
                                         offlineCooldownMs(),

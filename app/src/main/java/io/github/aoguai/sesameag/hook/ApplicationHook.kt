@@ -1011,6 +1011,29 @@ class ApplicationHook {
         @Volatile
         var rpcBridge: RpcBridge? = null
 
+        /**
+         * 重建 RPC 桥。
+         *
+         * 桥内部缓存的是宿主 `RpcBridgeExtension` 实例（`AriverRpcBridge.load()` 里拿到的那个对象）。
+         * 宿主刷新/重建自己的会话后会换成新实例，我们手里的旧引用从此每一条 RPC 都返回
+         * 2000「登录超时」——重发多少次都没用，手动打开支付宝能跑正是因为那会重新走一遍初始化。
+         *
+         * 这里只换桥，不做 destroyHandler/配置重载，代价小且不影响排期，可在后台安全调用。
+         */
+        internal fun rebuildRpcBridge(reason: String): Boolean {
+            val previous = rpcBridge
+            return try {
+                val rebuilt = AriverRpcBridge().also { it.load() }
+                rpcBridge = rebuilt
+                Log.record(TAG, "🔧 已重建 RPC 桥（$reason）")
+                true
+            } catch (e: Throwable) {
+                rpcBridge = previous
+                Log.printStackTrace(TAG, "重建 RPC 桥失败（$reason），沿用旧桥", e)
+                false
+            }
+        }
+
         @Volatile
         var lastExecTime: Long = 0
 

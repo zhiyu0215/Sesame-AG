@@ -1,5 +1,8 @@
 package io.github.aoguai.sesameag.hook.rpc
 
+import io.github.aoguai.sesameag.hook.ApplicationHook
+import io.github.aoguai.sesameag.hook.ApplicationHookConstants
+import io.github.aoguai.sesameag.hook.ApplicationHookUtils
 import io.github.aoguai.sesameag.task.antMember.AntMemberRpcCall
 import io.github.aoguai.sesameag.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +71,8 @@ object SessionProbe {
      */
     suspend fun awaitReady(source: String): Result {
         resetRound()
+        clearStaleOffline(source)
+        var recovered = false
         RETRY_DELAYS_MS.forEachIndexed { index, delayMs ->
             if (delayMs > 0L) delay(delayMs)
             val result = probeOnce()
@@ -80,6 +85,13 @@ object SessionProbe {
                 }
                 return Result.READY
             }
+            // 单纯重发请求没有意义：桥里缓存的是宿主上一代会话对象，宿主换过实例后
+            // 每条 RPC 都会稳定返回 2000。第一次失败就换桥，并请求宿主重登。
+            if (!recovered) {
+                recovered = true
+                ApplicationHook.rebuildRpcBridge("session_probe:$source")
+            }
+            ApplicationHookUtils.reLoginByBroadcast()
             val more = if (index < RETRY_DELAYS_MS.lastIndex) {
                 "，${RETRY_DELAYS_MS[index + 1] / 1000} 秒后重试"
             } else {
@@ -89,6 +101,20 @@ object SessionProbe {
         }
         hostSessionNotReady.set(true)
         return lastResult
+    }
+
+    /**
+     * 清理上一轮遗留的离线状态。
+     *
+     * 离线标记一旦置位，`RequestManager.tryBlockByOffline()` 会直接拦掉所有 RPC，
+     * 探针永远只能拿到「离线模式」兜底 JSON、永远判不了就绪，于是整轮反复延后、
+     * 通知栏一直挂着暂停。定时轮开始前先把这个残留状态清掉，重新探一次真实结论。
+     */
+    private fun clearStaleOffline(source: String) {
+        if (!ApplicationHookConstants.isOffline()) return
+        val reason = ApplicationHookConstants.offlineReason
+        Log.record(TAG, "🧹 清除上一轮遗留离线状态（reason=$reason），重新探测登录态（来源=$source）")
+        ApplicationHookConstants.setOffline(false)
     }
 
     /**

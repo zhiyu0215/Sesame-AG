@@ -201,6 +201,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
             Log.printStackTrace(TAG, "任务流程异常", e)
         } finally {
             val finalSessionCheck = runSessionCheck()
+            // 本轮中途撞上 2000（探针当时是好的）时同样要提前重排：
+            // 否则要干等完整间隔，用户看到的就是「一轮全跳过，之后很久不跑」。
+            if (!sessionDeferred && SessionProbe.isHostSessionNotReady()) {
+                sessionDeferred = true
+                sessionRetryDelay = sessionRetryDelayMs()
+                Log.record(TAG, "⚠️ 本轮出现登录态失效，${sessionRetryDelay / 1000} 秒后重试")
+            }
             if (finalSessionCheck is AccountSessionCheck.Current) {
                 scheduleNext(
                     finishedNormally,

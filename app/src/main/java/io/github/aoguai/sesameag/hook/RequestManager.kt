@@ -4,6 +4,7 @@ import android.Manifest
 import androidx.annotation.RequiresPermission
 import io.github.aoguai.sesameag.entity.RpcEntity
 import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
+import io.github.aoguai.sesameag.hook.rpc.SessionProbe
 import io.github.aoguai.sesameag.hook.rpc.bridge.RpcBridge
 import io.github.aoguai.sesameag.model.BaseModel
 import io.github.aoguai.sesameag.task.TaskExecutionReport
@@ -143,6 +144,11 @@ object RequestManager {
             if (ApplicationHookConstants.isOffline()) {
                 return RpcRequestOutcome.Stopped(RpcFallbackJsonFactory.build("离线模式", methodLog))
             }
+            // 宿主登录态失效（2000 被跳过时会返回 null）：这是环境态，不是任务失败，
+            // 不能计入连续失败熔断，否则一整轮几十条 RPC 会把模块拖进「已暂停（网络离线）」。
+            if (SessionProbe.isHostSessionNotReady()) {
+                return RpcRequestOutcome.Stopped(RpcFallbackJsonFactory.build("登录态失效", methodLog))
+            }
             // 失败：增加计数，检查兜底
             handleFailure(methodLog ?: "Unknown", "返回数据为空")
             return RpcRequestOutcome.Failure("返回数据为空")
@@ -171,6 +177,12 @@ object RequestManager {
      * 处理失败逻辑：计数、报警、熔断
      */
     private fun handleFailure(method: String, reason: String) {
+        // 宿主登录态失效属于环境态：不计入熔断阈值，也不进离线，
+        // 否则定时轮里几十条 2000 会把模块整体暂停成「已暂停（网络离线）」。
+        if (SessionProbe.isHostSessionNotReady()) {
+            Log.record(TAG, "⏭ 宿主登录态失效，跳过熔断计数: method=$method reason=$reason")
+            return
+        }
         val currentCount = errorCount.incrementAndGet()
         // 假设 BaseModel 有个方法获取这个配置，或者直接用常量
         val maxCount = BaseModel.setMaxErrorCount.value ?: 8
