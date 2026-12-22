@@ -11,6 +11,7 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.CustomRpcScheduler
 import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleRegistry
 import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleState
+import io.github.aoguai.sesameag.hook.rpc.SessionProbe
 import io.github.aoguai.sesameag.model.BaseModel
 import io.github.aoguai.sesameag.model.CustomSettings
 import io.github.aoguai.sesameag.model.Model
@@ -63,6 +64,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         private const val TASK_STOP_TIMEOUT_MS = 5_000L
 
         private const val DEFAULT_MAX_CONCURRENCY = 1
+
+        /** 登录态未就绪时的本轮延后区间（1~3 分钟），避免等到下一个 50 分钟间隔。 */
+        private const val SESSION_RETRY_MIN_MS = 60_000L
+        private const val SESSION_RETRY_MAX_MS = 180_000L
+
+        private fun sessionRetryDelayMs(): Long =
+            SESSION_RETRY_MIN_MS + (Math.random() * (SESSION_RETRY_MAX_MS - SESSION_RETRY_MIN_MS)).toLong()
     }
 
     private val taskList: List<ModelTask> = allModels.filterIsInstance<ModelTask>()
@@ -92,6 +100,10 @@ class CoroutineTaskRunner(allModels: List<Model>) {
     ) = coroutineScope { // 使用 coroutineScope 创建子作用域
         val startTime = SystemClock.elapsedRealtime()
         var finishedNormally = false
+        // 登录态未就绪 → 本轮整轮延后，finally 里按 1~3 分钟重排而不是等完整间隔。
+        var sessionDeferred = false
+        // 本轮要延后多久（毫秒）：只算一次，日志和实际排期必须一致。
+        var sessionRetryDelay = 0L
         // 每轮开始续一次存活锁：进程只要不被冻结，后台调度和执行期定时器才跑得起来。
         SessionWakeLock.refresh()
         // 风控跳过只在本轮内统计，摘要输出后即失效，不落盘。
@@ -115,6 +127,22 @@ class CoroutineTaskRunner(allModels: List<Model>) {
             if (isFirst) {
                 ApplicationHook.updateDay()
                 resetCounters()
+            }
+
+            // 登录态探针：宿主被闹钟冷启动后登录服务往往还没就绪，此时直接开跑会让整轮 RPC 全返回 2000。
+            // 对齐 Sesame-GR 的做法：开跑前先探一次，未就绪按 0/5/10/15/20 秒递增重试，仍不行就延后本轮。
+            SessionProbe.resetRound()
+            val probeResult = SessionProbe.awaitReady("round_start")
+            if (probeResult != SessionProbe.Result.READY) {
+                sessionDeferred = true
+                sessionRetryDelay = sessionRetryDelayMs()
+                finishedNormally = true
+                Log.record(
+                    TAG,
+                    "⏸ 登录态未就绪（${probeResult.label}）：本轮未执行任何任务，${sessionRetryDelay / 1000} 秒后重试",
+                )
+                ExecutionDigest.recordRoundDeferred(probeResult.label, sessionRetryDelay / 1000)
+                return@coroutineScope
             }
 
             maxConcurrency = BaseModel.taskMaxConcurrency.value ?: DEFAULT_MAX_CONCURRENCY
@@ -174,7 +202,10 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         } finally {
             val finalSessionCheck = runSessionCheck()
             if (finalSessionCheck is AccountSessionCheck.Current) {
-                scheduleNext(finishedNormally)
+                scheduleNext(
+                    finishedNormally,
+                    retrySoonMs = if (sessionDeferred) sessionRetryDelay else null,
+                )
             } else {
                 Log.record(
                     TAG,
@@ -648,9 +679,16 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         }
     }
 
-    private fun scheduleNext(finishedNormally: Boolean) {
+    private fun scheduleNext(finishedNormally: Boolean, retrySoonMs: Long? = null) {
         try {
-            ApplicationHook.scheduleNextExecutionInternal(System.currentTimeMillis(), afterNormalRun = finishedNormally)
+            ApplicationHook.scheduleNextExecutionInternal(
+                System.currentTimeMillis(),
+                afterNormalRun = finishedNormally,
+                retrySoonMs = retrySoonMs,
+            )
+            if (retrySoonMs != null) {
+                Log.record(TAG, "🔁 登录态未就绪，本轮延后 ${retrySoonMs / 1000} 秒重试")
+            }
             if (ApplicationHook.nextExecutionTime > 0L) {
                 Log.record(TAG, "📅 下次主轮询计划: ${TimeUtil.getCommonDate(ApplicationHook.nextExecutionTime)}")
             }

@@ -1,6 +1,7 @@
 package io.github.aoguai.sesameag.util
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * 执行摘要的明细台账。
@@ -38,8 +39,18 @@ object ExecutionDigest {
 
     private val failures = ConcurrentHashMap<String, Failure>()
 
+    /** 本轮的非失败说明（如「登录态未就绪，本轮延后」），与失败明细并列在同一行输出。 */
+    private val roundNotes = CopyOnWriteArrayList<String>()
+
     fun reset() {
         failures.clear()
+        roundNotes.clear()
+    }
+
+    /** 本轮因宿主登录态未就绪整轮延后：不是任务失败，单独记一条说明。 */
+    @JvmStatic
+    fun recordRoundDeferred(detail: String, delaySeconds: Long) {
+        roundNotes.add("登录态未就绪（$detail），本轮未执行任何任务，${delaySeconds} 秒后重试")
     }
 
     /**
@@ -87,7 +98,8 @@ object ExecutionDigest {
      */
     @JvmStatic
     fun summaryLine(): String? {
-        if (failures.isEmpty()) return null
+        val note = roundNotes.joinToString(ITEM_SEPARATOR)
+        if (failures.isEmpty()) return note.ifEmpty { null }
         val sorted = failures.values.sortedWith(
             compareBy({ it.module }, { it.item }, { it.action }),
         )
@@ -116,7 +128,7 @@ object ExecutionDigest {
         } else {
             ""
         }
-        return "失败详情：$body$tail"
+        return if (note.isEmpty()) "失败详情：$body$tail" else "$note${ITEM_SEPARATOR}失败详情：$body$tail"
     }
 
     /** 第 index 项（从 0 开始）的编号：①…⑳，超出后用「21.」。 */

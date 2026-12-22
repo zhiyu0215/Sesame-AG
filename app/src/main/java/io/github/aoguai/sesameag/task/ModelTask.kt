@@ -9,6 +9,7 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleDefaults
 import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleRegistry
 import io.github.aoguai.sesameag.hook.keepalive.UnifiedScheduler
+import io.github.aoguai.sesameag.hook.rpc.SessionProbe
 import io.github.aoguai.sesameag.model.BaseModel
 import io.github.aoguai.sesameag.model.Model
 import io.github.aoguai.sesameag.model.ModelFields
@@ -426,7 +427,7 @@ abstract class ModelTask : Model() {
                     if (persistent) PersistentScheduleRegistry.markFailed(context, scheduleId, t.message ?: t.javaClass.name, source = source, expected = schedule)
                 } finally {
                     lease?.close()
-                    if (report.hasException) onTaskRunFailure()
+                    if (report.hasException && !SessionProbe.isHostSessionNotReady()) onTaskRunFailure()
                 }
             }
         }.onFailure {
@@ -540,7 +541,11 @@ abstract class ModelTask : Model() {
                         finishTaskRunning(runningName)
                         updateRunningNextExec(-1)
                     }
-                    if (report.hasException) onTaskRunFailure() else consecutiveFailures.set(0)
+                    if (report.hasException && !SessionProbe.isHostSessionNotReady()) {
+                        onTaskRunFailure()
+                    } else {
+                        consecutiveFailures.set(0)
+                    }
                     report.outcome()
                 }
             }

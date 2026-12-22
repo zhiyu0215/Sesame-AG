@@ -4,6 +4,7 @@ import io.github.aoguai.sesameag.data.General
 import io.github.aoguai.sesameag.entity.RpcEntity
 import io.github.aoguai.sesameag.hook.RpcFallbackJsonFactory
 import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
+import io.github.aoguai.sesameag.hook.rpc.SessionProbe
 import org.json.JSONObject
 import io.github.aoguai.sesameag.hook.rpc.capture.RpcTrafficCapture
 import io.github.aoguai.sesameag.hook.rpc.intervallimit.RpcIntervalLimit
@@ -219,6 +220,9 @@ class AriverRpcBridge : RpcBridge {
         skipNote: String = "命中风控，跳过该任务并继续下一条",
     ): RpcEntity? {
         maxErrorCount.set(0)
+        // 宿主登录态失效（error 2000 / 登录超时）属于环境态而非任务 bug：
+        // 标记本轮降级，后续任务失败不再计入「连续失败自动挂起」阈值。
+        SessionProbe.markHostSessionNotReady(code, message.ifBlank { reason })
         val autoSkip = RpcOfflineRisk.isAutoSkipEnabled()
         val wasOffline = io.github.aoguai.sesameag.hook.ApplicationHookConstants.offline
         val cooldownMs = offlineCooldownMs()

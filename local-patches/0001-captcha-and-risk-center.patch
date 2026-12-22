@@ -7307,11 +7307,178 @@ index f434e66b..a2e9eba6 100644
          if (!isCurrent(identity) || method.isNullOrBlank()) return@transaction
          val userId = identity.userId
          runCatching {
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/SessionProbe.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/SessionProbe.kt
+new file mode 100644
+index 00000000..ab12ca7f
+--- /dev/null
++++ b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/SessionProbe.kt
+@@ -0,0 +1,153 @@
++package io.github.aoguai.sesameag.hook.rpc
++
++import io.github.aoguai.sesameag.task.antMember.AntMemberRpcCall
++import io.github.aoguai.sesameag.util.Log
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.runInterruptible
++import kotlinx.coroutines.withTimeoutOrNull
++import org.json.JSONObject
++import java.util.concurrent.atomic.AtomicBoolean
++
++/**
++ * 登录态探针。
++ *
++ * 定时到点时宿主进程可能刚被闹钟拉起，登录服务尚未完成初始化，此时本地检查
++ * （离线标记、rpcBridge 非空、userId 非空）全部通过，但每一条真实 RPC 都会返回
++ * 2000「登录超时」。手动打开支付宝能跑，正是因为宿主自己走完了启动流程。
++ *
++ * 本探针在每轮开跑前先发一条最轻的 RPC 探一次登录态，失败则按 0/5/10/15/20 秒
++ * 递增重试（与 Sesame-GR 的 `reLoginCount * 5000` 一致，但**不拉起前台 Activity**）。
++ */
++object SessionProbe {
++
++    private const val TAG = "SessionProbe"
++
++    /** 单次探针超时（毫秒），对齐 GR 的 FutureTask 10 秒。 */
++    private const val PROBE_TIMEOUT_MS = 10_000L
++
++    /** 递增重试间隔（毫秒），对齐 GR 的 0/5/10/15/20 秒。 */
++    private val RETRY_DELAYS_MS = longArrayOf(0L, 5_000L, 10_000L, 15_000L, 20_000L)
++
++    /** 探针结论。 */
++    enum class Result(val label: String) {
++        /** 登录态可用，可以正常开跑。 */
++        READY("正常"),
++
++        /** 宿主返回了明确失败（2000 / 离线 fallback），登录态不可用。 */
++        NOT_READY("未就绪"),
++
++        /** 探针超时，无法确认。 */
++        TIMEOUT("探针超时"),
++    }
++
++    /** 最近一次探针结论。 */
++    @Volatile
++    var lastResult: Result = Result.READY
++        private set
++
++    /** 最近一次探针时间戳（毫秒）。 */
++    @Volatile
++    var lastProbeAt: Long = 0L
++        private set
++
++    /**
++     * 本轮是否已确认宿主登录态不可用。
++     *
++     * 由 [markHostSessionNotReady] 在真实 RPC 撞到 2000 时置位，供自动挂起阈值跳过
++     * 这类「环境态失败」；探针成功或新一轮开始时由 [resetRound] 清除。
++     */
++    private val hostSessionNotReady = AtomicBoolean(false)
++
++    /**
++     * 探一次登录态，失败按 0/5/10/15/20 秒递增重试，最多 5 次。
++     *
++     * 全程不置离线、不停任务、不拉起前台。
++     *
++     * @param source 触发来源（写进日志，便于排查是定时还是手动）。
++     */
++    suspend fun awaitReady(source: String): Result {
++        resetRound()
++        RETRY_DELAYS_MS.forEachIndexed { index, delayMs ->
++            if (delayMs > 0L) delay(delayMs)
++            val result = probeOnce()
++            lastResult = result
++            lastProbeAt = System.currentTimeMillis()
++            if (result == Result.READY) {
++                hostSessionNotReady.set(false)
++                if (index > 0) {
++                    Log.record(TAG, "✅ 登录态第 ${index + 1} 次探针就绪（来源=$source），放行本轮")
++                }
++                return Result.READY
++            }
++            val more = if (index < RETRY_DELAYS_MS.lastIndex) {
++                "，${RETRY_DELAYS_MS[index + 1] / 1000} 秒后重试"
++            } else {
++                "，重试已用尽"
++            }
++            Log.record(TAG, "⏳ 登录态探针第 ${index + 1}/${RETRY_DELAYS_MS.size} 次$result（来源=$source）$more")
++        }
++        hostSessionNotReady.set(true)
++        return lastResult
++    }
++
++    /**
++     * 标记宿主登录态不可用（真实 RPC 撞到 2000 时由 RPC 桥调用）。
++     *
++     * 只影响「是否计入连续失败挂起」，不改变任务执行流程。
++     */
++    fun markHostSessionNotReady(code: String, message: String) {
++        if (hostSessionNotReady.compareAndSet(false, true)) {
++            Log.record(TAG, "⚠️ 标记宿主登录态不可用: code=$code, message=$message")
++        }
++    }
++
++    /** 本轮是否已确认宿主登录态不可用（环境态失败，不应触发自动挂起）。 */
++    fun isHostSessionNotReady(): Boolean = hostSessionNotReady.get()
++
++    /** 新一轮开始时清除上一轮的标记。 */
++    fun resetRound() {
++        hostSessionNotReady.set(false)
++    }
++
++    /**
++     * 单次探针。走与正常任务完全相同的 RPC 通道，因此 2000 会被 RPC 桥正常识别。
++     */
++    private suspend fun probeOnce(): Result =
++        withTimeoutOrNull(PROBE_TIMEOUT_MS) {
++            runInterruptible(Dispatchers.IO) {
++                try {
++                    classify(AntMemberRpcCall.queryPointCert(1, 20))
++                } catch (e: InterruptedException) {
++                    throw e
++                } catch (e: Exception) {
++                    Log.printStackTrace(TAG, "登录态探针异常", e)
++                    Result.NOT_READY
++                }
++            }
++        } ?: Result.TIMEOUT
++
++    /**
++     * 判定探针响应是否代表登录态可用。
++     *
++     * 离线/风控拦截时 `RequestManager` 会返回 `RpcFallbackJsonFactory` 的兜底 JSON
++     * （`success=false`、`resultCode=I07`），这类响应不能算就绪。
++     */
++    private fun classify(response: String?): Result {
++        if (response.isNullOrBlank()) return Result.NOT_READY
++        val text = response.trim()
++        if (text.contains("登录超时") || text.contains("离线模式") || text.contains("账号会话")) {
++            return Result.NOT_READY
++        }
++        return try {
++            val json = JSONObject(text)
++            if (!json.optBoolean("success", true)) return Result.NOT_READY
++            val resultCode = json.optString("resultCode", "")
++            if (resultCode == "I07") Result.NOT_READY else Result.READY
++        } catch (e: Exception) {
++            // 非 JSON 响应：能拿到内容说明通道是通的，按就绪处理。
++            Log.record(TAG, "登录态探针响应不是 JSON，按就绪处理: ${text.take(80)}")
++            Result.READY
++        }
++    }
++}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt
-index a88cf660..dada648a 100644
+index a88cf660..8b56cc86 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/hook/rpc/bridge/AriverRpcBridge.kt
-@@ -14,6 +14,7 @@ import io.github.aoguai.sesameag.util.Log
+@@ -4,6 +4,7 @@ import io.github.aoguai.sesameag.data.General
+ import io.github.aoguai.sesameag.entity.RpcEntity
+ import io.github.aoguai.sesameag.hook.RpcFallbackJsonFactory
+ import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
++import io.github.aoguai.sesameag.hook.rpc.SessionProbe
+ import org.json.JSONObject
+ import io.github.aoguai.sesameag.hook.rpc.capture.RpcTrafficCapture
+ import io.github.aoguai.sesameag.hook.rpc.intervallimit.RpcIntervalLimit
+@@ -14,6 +15,7 @@ import io.github.aoguai.sesameag.util.Log
  import io.github.aoguai.sesameag.util.Notify
  import io.github.aoguai.sesameag.util.RandomUtil
  import io.github.aoguai.sesameag.util.RpcOfflineRisk
@@ -7319,7 +7486,7 @@ index a88cf660..dada648a 100644
  import io.github.aoguai.sesameag.util.TimeUtil
  import io.github.aoguai.sesameag.util.WorkflowRootGuard
  import kotlinx.coroutines.CancellationException
-@@ -169,7 +170,7 @@ class AriverRpcBridge : RpcBridge {
+@@ -169,7 +171,7 @@ class AriverRpcBridge : RpcBridge {
      private fun isAuthLikeError(
          errorCode: String,
          errorMessage: String,
@@ -7328,7 +7495,7 @@ index a88cf660..dada648a 100644
  
      private fun isRetryableRpcError(
          errorCode: String,
-@@ -213,12 +214,28 @@ class AriverRpcBridge : RpcBridge {
+@@ -213,12 +215,31 @@ class AriverRpcBridge : RpcBridge {
          reason: String,
          offlineDetail: String = reason,
          count: Int,
@@ -7337,6 +7504,9 @@ index a88cf660..dada648a 100644
 +        skipNote: String = "命中风控，跳过该任务并继续下一条",
      ): RpcEntity? {
          maxErrorCount.set(0)
++        // 宿主登录态失效（error 2000 / 登录超时）属于环境态而非任务 bug：
++        // 标记本轮降级，后续任务失败不再计入「连续失败自动挂起」阈值。
++        SessionProbe.markHostSessionNotReady(code, message.ifBlank { reason })
 +        val autoSkip = RpcOfflineRisk.isAutoSkipEnabled()
          val wasOffline = io.github.aoguai.sesameag.hook.ApplicationHookConstants.offline
          val cooldownMs = offlineCooldownMs()
@@ -7359,7 +7529,7 @@ index a88cf660..dada648a 100644
              io.github.aoguai.sesameag.hook.ApplicationHookConstants.enterOffline(
                  cooldownMs,
                  "auth_like",
-@@ -229,7 +246,9 @@ class AriverRpcBridge : RpcBridge {
+@@ -229,7 +250,9 @@ class AriverRpcBridge : RpcBridge {
          val shouldTryRelogin =
              BaseModel.timeoutRestart.value == true &&
                  shouldNotifyNow(lastReloginAtMs, reloginIntervalMs)
@@ -7370,7 +7540,7 @@ index a88cf660..dada648a 100644
              Log.record(TAG, "尝试重新登录")
              io.github.aoguai.sesameag.hook.ApplicationHookUtils
                  .reLoginByBroadcast()
-@@ -615,6 +634,9 @@ class AriverRpcBridge : RpcBridge {
+@@ -615,6 +638,9 @@ class AriverRpcBridge : RpcBridge {
                          handleAuthLikeError(
                              rpcEntity, requestMethod, "硬阻塞: $code/$message",
                              buildOfflineDetail(requestMethod, code, message, "访问受限"), count,
@@ -7380,7 +7550,7 @@ index a88cf660..dada648a 100644
                          )
                          // 保留本次真实响应，不依赖随后 I07 包装中的全局历史来源。
                          return rpcEntity
-@@ -667,6 +689,9 @@ class AriverRpcBridge : RpcBridge {
+@@ -667,6 +693,9 @@ class AriverRpcBridge : RpcBridge {
                                  reason = "访问受限: $errorCode/$errorMessage",
                                  offlineDetail = buildOfflineDetail(methodName, errorCode, errorMessage, "访问受限"),
                                  count = count,
@@ -7390,7 +7560,7 @@ index a88cf660..dada648a 100644
                              )
                          }
  
-@@ -676,6 +701,9 @@ class AriverRpcBridge : RpcBridge {
+@@ -676,6 +705,9 @@ class AriverRpcBridge : RpcBridge {
                                  methodName = methodName,
                                  reason = "登录超时: $errorCode/$errorMessage",
                                  count = count,
@@ -7500,20 +7670,55 @@ index 7e747418..0bf686aa 100644
      internal fun remove(file: StoreFile): Boolean = transaction {
          if (remote) remoteSession.get()!!.remove(file.collection, file.owner, file.resourceName)
          else file.localFile().let { target ->
+diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt b/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt
+index 799200cd..f173b7e8 100644
+--- a/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt
++++ b/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt
+@@ -9,6 +9,7 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
+ import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleDefaults
+ import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleRegistry
+ import io.github.aoguai.sesameag.hook.keepalive.UnifiedScheduler
++import io.github.aoguai.sesameag.hook.rpc.SessionProbe
+ import io.github.aoguai.sesameag.model.BaseModel
+ import io.github.aoguai.sesameag.model.Model
+ import io.github.aoguai.sesameag.model.ModelFields
+@@ -426,7 +427,7 @@ abstract class ModelTask : Model() {
+                     if (persistent) PersistentScheduleRegistry.markFailed(context, scheduleId, t.message ?: t.javaClass.name, source = source, expected = schedule)
+                 } finally {
+                     lease?.close()
+-                    if (report.hasException) onTaskRunFailure()
++                    if (report.hasException && !SessionProbe.isHostSessionNotReady()) onTaskRunFailure()
+                 }
+             }
+         }.onFailure {
+@@ -540,7 +541,11 @@ abstract class ModelTask : Model() {
+                         finishTaskRunning(runningName)
+                         updateRunningNextExec(-1)
+                     }
+-                    if (report.hasException) onTaskRunFailure() else consecutiveFailures.set(0)
++                    if (report.hasException && !SessionProbe.isHostSessionNotReady()) {
++                        onTaskRunFailure()
++                    } else {
++                        consecutiveFailures.set(0)
++                    }
+                     report.outcome()
+                 }
+             }
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
-index 64418a2f..b0ef06ee 100644
+index 64418a2f..b5bf64e0 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
-@@ -9,6 +9,8 @@ import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
+@@ -9,6 +9,9 @@ import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
  import io.github.aoguai.sesameag.hook.ApplicationHook
  import io.github.aoguai.sesameag.hook.ApplicationHookConstants
  import io.github.aoguai.sesameag.hook.CustomRpcScheduler
 +import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleRegistry
 +import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleState
++import io.github.aoguai.sesameag.hook.rpc.SessionProbe
  import io.github.aoguai.sesameag.model.BaseModel
  import io.github.aoguai.sesameag.model.CustomSettings
  import io.github.aoguai.sesameag.model.Model
-@@ -26,6 +28,10 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
+@@ -26,6 +29,10 @@ import io.github.aoguai.sesameag.task.customTasks.ManualTask
  import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
  import io.github.aoguai.sesameag.util.Log
  import io.github.aoguai.sesameag.util.Notify.updateRunningTaskOrder
@@ -7524,10 +7729,28 @@ index 64418a2f..b0ef06ee 100644
  import io.github.aoguai.sesameag.util.TimeUtil
  import kotlinx.coroutines.CancellationException
  import kotlinx.coroutines.CoroutineScope
-@@ -86,6 +92,10 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -57,6 +64,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+         private const val TASK_STOP_TIMEOUT_MS = 5_000L
+ 
+         private const val DEFAULT_MAX_CONCURRENCY = 1
++
++        /** 登录态未就绪时的本轮延后区间（1~3 分钟），避免等到下一个 50 分钟间隔。 */
++        private const val SESSION_RETRY_MIN_MS = 60_000L
++        private const val SESSION_RETRY_MAX_MS = 180_000L
++
++        private fun sessionRetryDelayMs(): Long =
++            SESSION_RETRY_MIN_MS + (Math.random() * (SESSION_RETRY_MAX_MS - SESSION_RETRY_MIN_MS)).toLong()
+     }
+ 
+     private val taskList: List<ModelTask> = allModels.filterIsInstance<ModelTask>()
+@@ -86,6 +100,14 @@ class CoroutineTaskRunner(allModels: List<Model>) {
      ) = coroutineScope { // 使用 coroutineScope 创建子作用域
          val startTime = SystemClock.elapsedRealtime()
          var finishedNormally = false
++        // 登录态未就绪 → 本轮整轮延后，finally 里按 1~3 分钟重排而不是等完整间隔。
++        var sessionDeferred = false
++        // 本轮要延后多久（毫秒）：只算一次，日志和实际排期必须一致。
++        var sessionRetryDelay = 0L
 +        // 每轮开始续一次存活锁：进程只要不被冻结，后台调度和执行期定时器才跑得起来。
 +        SessionWakeLock.refresh()
 +        // 风控跳过只在本轮内统计，摘要输出后即失效，不落盘。
@@ -7535,7 +7758,42 @@ index 64418a2f..b0ef06ee 100644
          val activeSession = AccountSessionCoordinator.currentSession()
          runSessionOwnerUserId = activeSession?.userId
          runSessionEpoch = activeSession?.sessionEpoch ?: 0L
-@@ -534,6 +544,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -107,6 +129,22 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+                 resetCounters()
+             }
+ 
++            // 登录态探针：宿主被闹钟冷启动后登录服务往往还没就绪，此时直接开跑会让整轮 RPC 全返回 2000。
++            // 对齐 Sesame-GR 的做法：开跑前先探一次，未就绪按 0/5/10/15/20 秒递增重试，仍不行就延后本轮。
++            SessionProbe.resetRound()
++            val probeResult = SessionProbe.awaitReady("round_start")
++            if (probeResult != SessionProbe.Result.READY) {
++                sessionDeferred = true
++                sessionRetryDelay = sessionRetryDelayMs()
++                finishedNormally = true
++                Log.record(
++                    TAG,
++                    "⏸ 登录态未就绪（${probeResult.label}）：本轮未执行任何任务，${sessionRetryDelay / 1000} 秒后重试",
++                )
++                ExecutionDigest.recordRoundDeferred(probeResult.label, sessionRetryDelay / 1000)
++                return@coroutineScope
++            }
++
+             maxConcurrency = BaseModel.taskMaxConcurrency.value ?: DEFAULT_MAX_CONCURRENCY
+             taskConcurrencyLimiter = Semaphore(maxConcurrency)
+             Log.record(TAG, "🚀 开始执行任务流程 (并发数: $maxConcurrency)")
+@@ -164,7 +202,10 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+         } finally {
+             val finalSessionCheck = runSessionCheck()
+             if (finalSessionCheck is AccountSessionCheck.Current) {
+-                scheduleNext(finishedNormally)
++                scheduleNext(
++                    finishedNormally,
++                    retrySoonMs = if (sessionDeferred) sessionRetryDelay else null,
++                )
+             } else {
+                 Log.record(
+                     TAG,
+@@ -534,6 +575,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                      else -> "连续 ${idleMs}ms 无执行活动，超过 ${timeoutMs}ms"
                  }
                  val stage = task.executionStartupStage(job) ?: "未取得启动阶段"
@@ -7544,7 +7802,7 @@ index 64418a2f..b0ef06ee 100644
                  Log.record(TAG, "⏸ 中断任务: $taskId，原因: $reason，最后阶段：$stage")
                  return if (interrupted) TaskExecutionOutcome.CANCELLED else TaskExecutionOutcome.FAILED
              }
-@@ -554,6 +566,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -554,6 +597,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          }
      }
  
@@ -7574,7 +7832,7 @@ index 64418a2f..b0ef06ee 100644
      private fun recordTaskOutcome(
          taskId: String,
          roundStartTime: Long,
-@@ -585,6 +620,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -585,6 +651,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
              }
              TaskExecutionOutcome.FAILED -> {
                  failureCount.incrementAndGet()
@@ -7588,7 +7846,7 @@ index 64418a2f..b0ef06ee 100644
                  Log.error(TAG, "❌ 执行失败: $taskId ($timing)$reason，详见任务错误记录")
              }
              TaskExecutionOutcome.SKIPPED -> {
-@@ -593,11 +635,15 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -593,18 +666,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
              }
              TaskExecutionOutcome.CANCELLED -> {
                  cancelledCount.incrementAndGet()
@@ -7606,7 +7864,23 @@ index 64418a2f..b0ef06ee 100644
              }
          }
      }
-@@ -619,6 +665,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+ 
+-    private fun scheduleNext(finishedNormally: Boolean) {
++    private fun scheduleNext(finishedNormally: Boolean, retrySoonMs: Long? = null) {
+         try {
+-            ApplicationHook.scheduleNextExecutionInternal(System.currentTimeMillis(), afterNormalRun = finishedNormally)
++            ApplicationHook.scheduleNextExecutionInternal(
++                System.currentTimeMillis(),
++                afterNormalRun = finishedNormally,
++                retrySoonMs = retrySoonMs,
++            )
++            if (retrySoonMs != null) {
++                Log.record(TAG, "🔁 登录态未就绪，本轮延后 ${retrySoonMs / 1000} 秒重试")
++            }
+             if (ApplicationHook.nextExecutionTime > 0L) {
+                 Log.record(TAG, "📅 下次主轮询计划: ${TimeUtil.getCommonDate(ApplicationHook.nextExecutionTime)}")
+             }
+@@ -619,6 +703,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          skippedCount.set(0)
          cancelledCount.set(0)
          deferredCount.set(0)
@@ -7616,7 +7890,7 @@ index 64418a2f..b0ef06ee 100644
          allTasksSucceeded.set(true)
          timedTaskCount.set(0)
          executionTimeMs.set(0L)
-@@ -653,6 +702,12 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -653,6 +740,12 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          )
      }
  
@@ -7629,7 +7903,7 @@ index 64418a2f..b0ef06ee 100644
      @SuppressLint("DefaultLocale")
      private fun printExecutionSummary(startTime: Long, endTime: Long) {
          val totalTime = endTime - startTime
-@@ -661,6 +716,31 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -661,6 +754,31 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          Log.summary(TAG, "=== 执行统计 (并发模式) ===")
          Log.summary(TAG, "总耗时: ${totalTime}ms")
          Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
@@ -9062,13 +9336,14 @@ index 00000000..5de27958
 +}
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt b/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt
 new file mode 100644
-index 00000000..505e4672
+index 00000000..d6f0baeb
 --- /dev/null
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/ExecutionDigest.kt
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,141 @@
 +package io.github.aoguai.sesameag.util
 +
 +import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.CopyOnWriteArrayList
 +
 +/**
 + * 执行摘要的明细台账。
@@ -9106,8 +9381,18 @@ index 00000000..505e4672
 +
 +    private val failures = ConcurrentHashMap<String, Failure>()
 +
++    /** 本轮的非失败说明（如「登录态未就绪，本轮延后」），与失败明细并列在同一行输出。 */
++    private val roundNotes = CopyOnWriteArrayList<String>()
++
 +    fun reset() {
 +        failures.clear()
++        roundNotes.clear()
++    }
++
++    /** 本轮因宿主登录态未就绪整轮延后：不是任务失败，单独记一条说明。 */
++    @JvmStatic
++    fun recordRoundDeferred(detail: String, delaySeconds: Long) {
++        roundNotes.add("登录态未就绪（$detail），本轮未执行任何任务，${delaySeconds} 秒后重试")
 +    }
 +
 +    /**
@@ -9155,7 +9440,8 @@ index 00000000..505e4672
 +     */
 +    @JvmStatic
 +    fun summaryLine(): String? {
-+        if (failures.isEmpty()) return null
++        val note = roundNotes.joinToString(ITEM_SEPARATOR)
++        if (failures.isEmpty()) return note.ifEmpty { null }
 +        val sorted = failures.values.sortedWith(
 +            compareBy({ it.module }, { it.item }, { it.action }),
 +        )
@@ -9184,7 +9470,7 @@ index 00000000..505e4672
 +        } else {
 +            ""
 +        }
-+        return "失败详情：$body$tail"
++        return if (note.isEmpty()) "失败详情：$body$tail" else "$note${ITEM_SEPARATOR}失败详情：$body$tail"
 +    }
 +
 +    /** 第 index 项（从 0 开始）的编号：①…⑳，超出后用「21.」。 */
