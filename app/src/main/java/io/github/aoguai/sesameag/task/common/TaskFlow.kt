@@ -512,9 +512,8 @@ class TaskFlowEngine(
                 adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
                 return
             }
-            val decision = when {
-                result.stopCurrentRound || confirmedUnchanged == false -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
-                confirmedUnchanged == true -> TaskFlowDecision.BLACKLIST
+            val decision = pendingDecision ?: when {
+                result.stopCurrentRound -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
                 type == TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW && result.code.isBlank() &&
                     result.submissionStarted != true -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
                 type == TaskRpcFailureType.BUSINESS_LIMIT &&

@@ -8271,7 +8271,7 @@ index 2473e34b..a3e1ad41 100644
                  TaskRpcFailureType.RETRYABLE_RPC
  
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt b/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
-index 6ca55a2a..aae0ae5b 100644
+index 6ca55a2a..9f9030a1 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
 @@ -7,8 +7,13 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
@@ -8349,12 +8349,10 @@ index 6ca55a2a..aae0ae5b 100644
  
          fun recordUnresolved(
              key: String,
-@@ -407,8 +452,69 @@ class TaskFlowEngine(
+@@ -407,6 +452,66 @@ class TaskFlowEngine(
              val failureKey = if (pendingDecision != null && failedAction.isNotBlank()) failedAction else key
              if (!failures.add(failureKey)) return
              val type = result.failureType ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
--            val decision = pendingDecision ?: when {
--                result.stopCurrentRound -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
 +            // 只看 failureType 不够：通用链路会把 1009 归一成 UNKNOWN_NEEDS_REVIEW，
 +            // 而且 1009 本身有二义性（「当前参与人数过多」= 业务限流，「访问被拒绝」= 硬拦截），
 +            // 因此再用纯函数按「code + 文案」判一次。
@@ -8415,13 +8413,10 @@ index 6ca55a2a..aae0ae5b 100644
 +                adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
 +                return
 +            }
-+            val decision = when {
-+                result.stopCurrentRound || confirmedUnchanged == false -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
-+                confirmedUnchanged == true -> TaskFlowDecision.BLACKLIST
+             val decision = pendingDecision ?: when {
+                 result.stopCurrentRound -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
                  type == TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW && result.code.isBlank() &&
-                     result.submissionStarted != true -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
-                 type == TaskRpcFailureType.BUSINESS_LIMIT &&
-@@ -557,6 +663,8 @@ class TaskFlowEngine(
+@@ -557,6 +662,8 @@ class TaskFlowEngine(
                      adapter.afterSuccess(previous, action, result.copy(
                          success = true, progressChanged = true, deferredReason = null,
                      ))
@@ -8430,7 +8425,7 @@ index 6ca55a2a..aae0ae5b 100644
                      progressed = true
                      if (action == TaskFlowAction.RECEIVE) rewardCount++ else progressCount++
                      confirmed++
-@@ -590,6 +698,8 @@ class TaskFlowEngine(
+@@ -590,6 +697,8 @@ class TaskFlowEngine(
              val waiting = linkedMapOf<String, Long>()
              val roundActions = mutableListOf<TaskFlowRoundAction>()
              for ((_, item, action) in buildActionCandidates(items, autoBlacklist)) {
@@ -8439,7 +8434,7 @@ index 6ca55a2a..aae0ae5b 100644
                  if (ApplicationHookConstants.isOffline()) return finish(interrupted = true)
                  val key = actionSnapshotKey(item, action)
                  val businessKey = adapter.blacklistKey(item, action)
-@@ -603,6 +713,23 @@ class TaskFlowEngine(
+@@ -603,6 +712,23 @@ class TaskFlowEngine(
                      if (key !in failures && businessKey !in failures) skippedToday.add(key)
                      continue
                  }
@@ -8463,7 +8458,7 @@ index 6ca55a2a..aae0ae5b 100644
                  val until = executionState.deferredActionKeys[key]
                  if (until != null && until > System.currentTimeMillis()) {
                      waiting[key] = until
-@@ -676,6 +803,7 @@ class TaskFlowEngine(
+@@ -676,6 +802,7 @@ class TaskFlowEngine(
                      }
                      result.success && result.failureType == null -> {
                          if (result.submissionStarted != false) adapter.afterSuccess(item, action, result)
@@ -8471,7 +8466,7 @@ index 6ca55a2a..aae0ae5b 100644
                          if (result.progressChanged) {
                              if (action == TaskFlowAction.RECEIVE) rewardCount++ else progressCount++
                          }
-@@ -692,6 +820,7 @@ class TaskFlowEngine(
+@@ -692,6 +819,7 @@ class TaskFlowEngine(
                      }
                  }
              }
@@ -8479,7 +8474,7 @@ index 6ca55a2a..aae0ae5b 100644
              if (roundActions.isNotEmpty()) {
                  adapter.logInfo("${adapter.flowName}[轮次:$rounds][本轮动作:${describeRoundActions(roundActions)}]")
              }
-@@ -940,7 +1069,20 @@ class TaskFlowEngine(
+@@ -940,7 +1068,20 @@ class TaskFlowEngine(
          result: TaskFlowActionResult,
          failureType: TaskRpcFailureType,
          decision: TaskFlowDecision,
