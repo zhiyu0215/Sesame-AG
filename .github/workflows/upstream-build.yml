@@ -106,13 +106,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # 取最近一条 Release 记录的上游 SHA（Release body 里形如「（1d55f47）」）。
-          # 与当前上游 SHA 相同说明没有新东西，直接提前退出，不触发构建。
-          prev_tag="$(gh release list --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)"
+          # 取最近一条 Release 记录的上游 SHA。Release body 里的上游行形如：
+          #   - 上游：`Sesame-AG/Sesame-AG@dev`（`1d55f47`）
+          # 注意是全角括号，不要用 ASCII 括号去匹配；也不要让 grep 无匹配时的
+          # 退出码 1 在 pipefail + set -e 下终止脚本（末尾统一 `|| true` 兜底）。
+          # 与当前上游 SHA 相同说明没有新东西，跳过本轮构建。
+          prev_tag="$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""' 2>/dev/null || true)"
           prev_upstream=""
           if [[ -n "${prev_tag}" ]]; then
-            prev_upstream="$(gh release view "${prev_tag}" --json body --jq '.body' 2>/dev/null \
-              | grep -oE '\([0-9a-f]{7,40}\)' | head -n1 | tr -d '()')"
+            body="$(gh release view "${prev_tag}" --json body --jq '.body // ""' 2>/dev/null || true)"
+            # 只在上游行里取反引号包裹的纯 hex（7~40 位），避免误取版本号 / versionCode。
+            prev_upstream="$(printf '%s\n' "${body}" \
+              | { grep '上游' || true; } \
+              | { grep -oE '`[0-9a-f]{7,40}`' || true; } \
+              | tr -d '`' | { head -n1 || true; })"
           fi
           if [[ -n "${prev_upstream}" && "${prev_upstream}" == "${UPSTREAM_SHA}" ]]; then
             echo "✅ 上游无更新（${UPSTREAM_SHA} 与上次 Release 相同），跳过本轮构建"
