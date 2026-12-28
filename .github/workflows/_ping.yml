@@ -1,0 +1,14 @@
+name: Ping Test
+# 临时诊断用：只验证 push 是否能触发 Actions，验证后立即删除
+on:
+  push:
+    branches:
+      - dev
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Echo
+        run: echo "ping ok"
