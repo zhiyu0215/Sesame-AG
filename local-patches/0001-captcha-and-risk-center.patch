@@ -7824,7 +7824,7 @@ index a88cf660..0fde5fe5 100644
                                      io.github.aoguai.sesameag.hook.ApplicationHookConstants.enterOffline(
                                          offlineCooldownMs(),
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt b/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
-index 070f2fe7..1b7c4a39 100644
+index e2eaf3d5..a2aef0e0 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/model/BaseModel.kt
 @@ -54,6 +54,9 @@ class BaseModel : Model() {
@@ -7842,7 +7842,7 @@ index 070f2fe7..1b7c4a39 100644
           */
          val stayAwake: BooleanModelField =
 -            BooleanModelField("stayAwake", "保持唤醒", false).withDesc(
--                "任务执行时保持 CPU 唤醒，不保持屏幕常亮。",
+-                "运行任务时保持 CPU 唤醒，屏幕仍可熄灭。开启后可能增加耗电。",
 +            BooleanModelField("stayAwake", "保持唤醒", true).withDesc(
 +                "任务执行时保持 CPU 唤醒，不保持屏幕常亮。关闭后更省电，但切到后台或熄屏时" +
 +                    "系统可能冻结宿主进程，任务会暂停到回到前台才继续。",
@@ -7850,7 +7850,7 @@ index 070f2fe7..1b7c4a39 100644
  
          /**
 @@ -293,6 +297,34 @@ class BaseModel : Model() {
-                 "网络或 RPC 连续异常达到该次数后进入离线冷却，并可结合异常通知提醒。",
+                 "网络或请求连续出错达到这个次数后进入离线冷却。需要提醒时请一并开启异常通知。",
              )
  
 +        /**
@@ -7924,7 +7924,7 @@ index 7e747418..0bf686aa 100644
          if (remote) remoteSession.get()!!.remove(file.collection, file.owner, file.resourceName)
          else file.localFile().let { target ->
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt b/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt
-index 799200cd..f173b7e8 100644
+index f14f7696..c4f2b1c9 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/ModelTask.kt
 @@ -9,6 +9,7 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
@@ -7944,7 +7944,7 @@ index 799200cd..f173b7e8 100644
                  }
              }
          }.onFailure {
-@@ -540,7 +541,11 @@ abstract class ModelTask : Model() {
+@@ -545,7 +546,11 @@ abstract class ModelTask : Model() {
                          finishTaskRunning(runningName)
                          updateRunningNextExec(-1)
                      }
@@ -7958,7 +7958,7 @@ index 799200cd..f173b7e8 100644
                  }
              }
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
-index 64418a2f..6b4e55f0 100644
+index 0c06a895..7f1c7523 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/TaskRunner.kt
 @@ -9,6 +9,9 @@ import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
@@ -8034,7 +8034,7 @@ index 64418a2f..6b4e55f0 100644
              maxConcurrency = BaseModel.taskMaxConcurrency.value ?: DEFAULT_MAX_CONCURRENCY
              taskConcurrencyLimiter = Semaphore(maxConcurrency)
              Log.record(TAG, "🚀 开始执行任务流程 (并发数: $maxConcurrency)")
-@@ -163,8 +201,18 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -165,8 +203,18 @@ class CoroutineTaskRunner(allModels: List<Model>) {
              Log.printStackTrace(TAG, "任务流程异常", e)
          } finally {
              val finalSessionCheck = runSessionCheck()
@@ -8054,7 +8054,7 @@ index 64418a2f..6b4e55f0 100644
              } else {
                  Log.record(
                      TAG,
-@@ -534,6 +582,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -536,6 +584,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                      else -> "连续 ${idleMs}ms 无执行活动，超过 ${timeoutMs}ms"
                  }
                  val stage = task.executionStartupStage(job) ?: "未取得启动阶段"
@@ -8063,7 +8063,7 @@ index 64418a2f..6b4e55f0 100644
                  Log.record(TAG, "⏸ 中断任务: $taskId，原因: $reason，最后阶段：$stage")
                  return if (interrupted) TaskExecutionOutcome.CANCELLED else TaskExecutionOutcome.FAILED
              }
-@@ -554,6 +604,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -556,6 +606,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          }
      }
  
@@ -8093,7 +8093,7 @@ index 64418a2f..6b4e55f0 100644
      private fun recordTaskOutcome(
          taskId: String,
          roundStartTime: Long,
-@@ -585,6 +658,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -587,6 +660,13 @@ class CoroutineTaskRunner(allModels: List<Model>) {
              }
              TaskExecutionOutcome.FAILED -> {
                  failureCount.incrementAndGet()
@@ -8107,7 +8107,7 @@ index 64418a2f..6b4e55f0 100644
                  Log.error(TAG, "❌ 执行失败: $taskId ($timing)$reason，详见任务错误记录")
              }
              TaskExecutionOutcome.SKIPPED -> {
-@@ -593,18 +673,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -595,18 +675,29 @@ class CoroutineTaskRunner(allModels: List<Model>) {
              }
              TaskExecutionOutcome.CANCELLED -> {
                  cancelledCount.incrementAndGet()
@@ -8141,7 +8141,7 @@ index 64418a2f..6b4e55f0 100644
              if (ApplicationHook.nextExecutionTime > 0L) {
                  Log.record(TAG, "📅 下次主轮询计划: ${TimeUtil.getCommonDate(ApplicationHook.nextExecutionTime)}")
              }
-@@ -619,6 +710,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -621,6 +712,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          skippedCount.set(0)
          cancelledCount.set(0)
          deferredCount.set(0)
@@ -8151,7 +8151,7 @@ index 64418a2f..6b4e55f0 100644
          allTasksSucceeded.set(true)
          timedTaskCount.set(0)
          executionTimeMs.set(0L)
-@@ -653,6 +747,12 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -655,6 +749,12 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          )
      }
  
@@ -8164,7 +8164,7 @@ index 64418a2f..6b4e55f0 100644
      @SuppressLint("DefaultLocale")
      private fun printExecutionSummary(startTime: Long, endTime: Long) {
          val totalTime = endTime - startTime
-@@ -661,6 +761,31 @@ class CoroutineTaskRunner(allModels: List<Model>) {
+@@ -663,6 +763,31 @@ class CoroutineTaskRunner(allModels: List<Model>) {
          Log.summary(TAG, "=== 执行统计 (并发模式) ===")
          Log.summary(TAG, "总耗时: ${totalTime}ms")
          Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
@@ -8197,7 +8197,7 @@ index 64418a2f..6b4e55f0 100644
              val elapsed = executionTimeMs.get()
              Log.summary(TAG, "计时模块: $count | 执行累计: ${elapsed}ms | 平均耗时: %.0fms".format(elapsed.toDouble() / count))
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/antFarm/AntFarm.kt b/app/src/main/java/io/github/aoguai/sesameag/task/antFarm/AntFarm.kt
-index cbd68b17..240e969b 100644
+index 16ba0cd8..7458e1d0 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/antFarm/AntFarm.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/antFarm/AntFarm.kt
 @@ -79,6 +79,7 @@ import io.github.aoguai.sesameag.util.JsonUtil
@@ -8208,7 +8208,7 @@ index cbd68b17..240e969b 100644
  import io.github.aoguai.sesameag.util.RpcOfflineRisk
  import io.github.aoguai.sesameag.util.TaskBlacklist
  import io.github.aoguai.sesameag.util.TimeCounter
-@@ -7038,10 +7039,27 @@ modelFields.addField(
+@@ -7120,10 +7121,27 @@ modelFields.addField(
          authLikeSnapshot: ApplicationHookConstants.AuthLikeOfflineSnapshot?
      ) {
          val riskContext = resolveSpecialFoodRiskContext(jo, authLikeSnapshot)
@@ -8238,7 +8238,7 @@ index cbd68b17..240e969b 100644
      }
  
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt b/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt
-index e708a37d..a3e44636 100644
+index 2473e34b..a3e1ad41 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/antMember/AntMember.kt
 @@ -109,8 +109,14 @@ private fun isMemberMarketingRpcRisk(source: String, code: String, message: Stri
@@ -8258,7 +8258,7 @@ index e708a37d..a3e44636 100644
  }
  
  private fun stopMemberCoreTasksForRpcRisk(source: String, response: JSONObject): Boolean {
-@@ -5573,6 +5579,11 @@ class AntMember : ModelTask() {
+@@ -5741,6 +5747,11 @@ class AntMember : ModelTask() {
          val code = extractGoldTicketRpcCode(response)
          val message = extractGoldTicketRpcMessage(response)
          return when {
@@ -8271,7 +8271,7 @@ index e708a37d..a3e44636 100644
                  TaskRpcFailureType.RETRYABLE_RPC
  
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt b/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
-index b2d7e7b3..238f50d6 100644
+index 6ca55a2a..aae0ae5b 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/task/common/TaskFlow.kt
 @@ -7,8 +7,13 @@ import io.github.aoguai.sesameag.hook.ApplicationHookConstants
@@ -8349,10 +8349,12 @@ index b2d7e7b3..238f50d6 100644
  
          fun recordUnresolved(
              key: String,
-@@ -407,13 +452,71 @@ class TaskFlowEngine(
-             val failureKey = if (confirmedUnchanged == false && failedAction.isNotBlank()) failedAction else key
+@@ -407,8 +452,69 @@ class TaskFlowEngine(
+             val failureKey = if (pendingDecision != null && failedAction.isNotBlank()) failedAction else key
              if (!failures.add(failureKey)) return
              val type = result.failureType ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
+-            val decision = pendingDecision ?: when {
+-                result.stopCurrentRound -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
 +            // 只看 failureType 不够：通用链路会把 1009 归一成 UNKNOWN_NEEDS_REVIEW，
 +            // 而且 1009 本身有二义性（「当前参与人数过多」= 业务限流，「访问被拒绝」= 硬拦截），
 +            // 因此再用纯函数按「code + 文案」判一次。
@@ -8413,17 +8415,13 @@ index b2d7e7b3..238f50d6 100644
 +                adapter.afterFailure(item, action, result.copy(failureType = type), TaskFlowDecision.SKIP_CURRENT)
 +                return
 +            }
-             val decision = when {
-                 result.stopCurrentRound || confirmedUnchanged == false -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
-                 confirmedUnchanged == true -> TaskFlowDecision.BLACKLIST
++            val decision = when {
++                result.stopCurrentRound || confirmedUnchanged == false -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
++                confirmedUnchanged == true -> TaskFlowDecision.BLACKLIST
                  type == TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW && result.code.isBlank() &&
                      result.submissionStarted != true -> TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
--                type == TaskRpcFailureType.BUSINESS_LIMIT && result.submissionStarted == false ->
--                    TaskFlowDecision.STOP_TODAY_OR_CURRENT_CHAIN
-                 else -> decideFailure(type)
-             }
-             if (decision == TaskFlowDecision.BLACKLIST && identity != null && TimeUtil.getDateStr() == day) {
-@@ -550,6 +653,8 @@ class TaskFlowEngine(
+                 type == TaskRpcFailureType.BUSINESS_LIMIT &&
+@@ -557,6 +663,8 @@ class TaskFlowEngine(
                      adapter.afterSuccess(previous, action, result.copy(
                          success = true, progressChanged = true, deferredReason = null,
                      ))
@@ -8432,7 +8430,7 @@ index b2d7e7b3..238f50d6 100644
                      progressed = true
                      if (action == TaskFlowAction.RECEIVE) rewardCount++ else progressCount++
                      confirmed++
-@@ -582,6 +687,8 @@ class TaskFlowEngine(
+@@ -590,6 +698,8 @@ class TaskFlowEngine(
              val waiting = linkedMapOf<String, Long>()
              val roundActions = mutableListOf<TaskFlowRoundAction>()
              for ((_, item, action) in buildActionCandidates(items, autoBlacklist)) {
@@ -8441,7 +8439,7 @@ index b2d7e7b3..238f50d6 100644
                  if (ApplicationHookConstants.isOffline()) return finish(interrupted = true)
                  val key = actionSnapshotKey(item, action)
                  val businessKey = adapter.blacklistKey(item, action)
-@@ -595,6 +702,23 @@ class TaskFlowEngine(
+@@ -603,6 +713,23 @@ class TaskFlowEngine(
                      if (key !in failures && businessKey !in failures) skippedToday.add(key)
                      continue
                  }
@@ -8465,7 +8463,7 @@ index b2d7e7b3..238f50d6 100644
                  val until = executionState.deferredActionKeys[key]
                  if (until != null && until > System.currentTimeMillis()) {
                      waiting[key] = until
-@@ -668,6 +792,7 @@ class TaskFlowEngine(
+@@ -676,6 +803,7 @@ class TaskFlowEngine(
                      }
                      result.success && result.failureType == null -> {
                          if (result.submissionStarted != false) adapter.afterSuccess(item, action, result)
@@ -8473,7 +8471,7 @@ index b2d7e7b3..238f50d6 100644
                          if (result.progressChanged) {
                              if (action == TaskFlowAction.RECEIVE) rewardCount++ else progressCount++
                          }
-@@ -684,6 +809,7 @@ class TaskFlowEngine(
+@@ -692,6 +820,7 @@ class TaskFlowEngine(
                      }
                  }
              }
@@ -8481,7 +8479,7 @@ index b2d7e7b3..238f50d6 100644
              if (roundActions.isNotEmpty()) {
                  adapter.logInfo("${adapter.flowName}[轮次:$rounds][本轮动作:${describeRoundActions(roundActions)}]")
              }
-@@ -932,7 +1058,20 @@ class TaskFlowEngine(
+@@ -940,7 +1069,20 @@ class TaskFlowEngine(
          result: TaskFlowActionResult,
          failureType: TaskRpcFailureType,
          decision: TaskFlowDecision,
@@ -9766,7 +9764,7 @@ index 5681c5b0..56a1869a 100644
       * 确保指定的目录存在且不是一个文件。
       */
 diff --git a/app/src/main/java/io/github/aoguai/sesameag/util/GameTask.kt b/app/src/main/java/io/github/aoguai/sesameag/util/GameTask.kt
-index f2f820a0..d22bd1d8 100644
+index c1ae3e6b..6b2d313e 100644
 --- a/app/src/main/java/io/github/aoguai/sesameag/util/GameTask.kt
 +++ b/app/src/main/java/io/github/aoguai/sesameag/util/GameTask.kt
 @@ -684,7 +684,7 @@ class GameTask private constructor(
