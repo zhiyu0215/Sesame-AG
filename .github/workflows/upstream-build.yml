@@ -9,8 +9,9 @@ on:
     branches:
       - dev
   schedule:
-    # 每天 UTC 19:10（北京时间 03:10）检查一次上游更新
-    - cron: "10 19 * * *"
+    # 每 30 分钟检查一次上游（GitHub 定时不保证准时，加密可减小延迟；
+    # 配合下方「上游无更新则跳过」步骤，避免重复构建）
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       build_type:
@@ -98,7 +99,30 @@ jobs:
           echo "上游提交: $(git rev-parse HEAD)"
           echo "UPSTREAM_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
+      - name: 上游无更新则跳过（提前成功退出）
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # 取最近一条 Release 记录的上游 SHA（Release body 里形如「（1d55f47）」）。
+          # 与当前上游 SHA 相同说明没有新东西，直接提前退出，不触发构建。
+          prev_tag="$(gh release list --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)"
+          prev_upstream=""
+          if [[ -n "${prev_tag}" ]]; then
+            prev_upstream="$(gh release view "${prev_tag}" --json body --jq '.body' 2>/dev/null \
+              | grep -oE '\([0-9a-f]{7,40}\)' | head -n1 | tr -d '()')"
+          fi
+          if [[ -n "${prev_upstream}" && "${prev_upstream}" == "${UPSTREAM_SHA}" ]]; then
+            echo "✅ 上游无更新（${UPSTREAM_SHA} 与上次 Release 相同），跳过本轮构建"
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          else
+            echo "检测到上游更新：${prev_upstream:-<无上次记录>} → ${UPSTREAM_SHA}"
+          fi
+
       - name: 应用 local-patches 中的修改
+        if: env.SKIP != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -282,6 +306,7 @@ jobs:
           sed -n '/本次更新重点/,/^---$/p' "${notes_file}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: 编译
+        if: env.SKIP != '1'
         shell: bash
         working-directory: ${{ env.BUILD_DIR }}
         run: |
@@ -299,6 +324,7 @@ jobs:
             "${task}"
 
       - name: 汇总待签名 APK
+        if: env.SKIP != '1'
         shell: bash
         working-directory: ${{ env.BUILD_DIR }}
         run: |
@@ -323,6 +349,7 @@ jobs:
 
       - name: 用 seamag 密钥签名
         id: sign
+        if: env.SKIP != '1'
         uses: ilharp/sign-android-release@v2
         with:
           releaseDir: ${{ env.BUILD_DIR }}/${{ env.STAGING_DIR }}
@@ -333,6 +360,7 @@ jobs:
           buildToolsVersion: ${{ env.ANDROID_BUILD_TOOLS }}
 
       - name: 收集签名产物
+        if: env.SKIP != '1'
         shell: bash
         env:
           SIGNED_FILES: ${{ steps.sign.outputs.signedFiles }}
@@ -351,6 +379,7 @@ jobs:
           fi
 
       - name: 上传 APK
+        if: env.SKIP != '1'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.APP_NAME }}-${{ env.VERSION }}
@@ -359,6 +388,7 @@ jobs:
           retention-days: 90
 
       - name: 发布到 Release（每次新增，不覆盖以往）
+        if: env.SKIP != '1'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
